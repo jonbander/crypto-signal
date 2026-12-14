@@ -1,0 +1,28 @@
+name: Learning-memory experiment CI
+
+on:
+  push:
+    branches:
+      - "experiment/learning-loss-memory-v1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm install
+      - name: Unit tests for loss memory
+        run: npm run test:learning-memory
+      - name: Type check and production build
+        run: npm run build

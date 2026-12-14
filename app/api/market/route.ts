@@ -15,11 +15,11 @@ export async function GET(request: Request) {
       const { candles, source: src } = await getKlines(coin.symbol, '15m', 500);
       if (src === 'sim') source = 'sim';
       const ind = computeAll(candles);
-      const i = candles.length - 1;
+      const i = Math.max(80, candles.length - 2);
       const dec = decideAt(ind, i);
       const sum = marketSummary(candles);
-      const mem = await MemoryStore.updateCoin(coin.symbol, candles, ind, dec);
-      const conf = Math.max(5, Math.min(98, Math.round(dec.confidence * mem.stats.trust)));
+      const mem = await MemoryStore.updateCoin(coin.symbol, candles, ind, dec, src);
+      const conf = mem.learning.blocked ? 5 : Math.max(5, Math.min(98, Math.round(dec.confidence * mem.stats.trust)));
       out.push({
         symbol: coin.symbol,
         name: coin.name,
@@ -28,7 +28,8 @@ export async function GET(request: Request) {
         price: sum.price,
         change24h: sum.change24h,
         spark: candles.slice(-60).map((c) => c.c),
-        action: dec.action,
+        action: mem.learning.action,
+        learning: { blocked: mem.learning.blocked, evidenceCount: mem.learning.evidenceCount, similarLosses: mem.learning.similarLosses, adverseRate: mem.learning.adverseRate, reason: mem.learning.reason },
         score: Number(dec.score.toFixed(3)),
         confidence: conf,
         trust: Number(mem.stats.trust.toFixed(2)),

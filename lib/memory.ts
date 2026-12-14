@@ -5,6 +5,7 @@ import { computeAll } from './indicators';
 import { decideAt, type Decision, type Verdict } from './engine';
 import { getKlines } from './binance';
 import { COINS } from './coins';
+import { applyLossMemory, recordOutcome, sanitizeMemory, type LearningContext, type LearningMemory } from './learning-memory.mjs';
 
 /**
  * الذاكرة المتراكمة للنموذج:
@@ -30,6 +31,7 @@ export interface MemSignal {
   exitPrice?: number;
   pnlPct?: number;
   reason?: string;
+  context?: LearningContext;
 }
 
 export interface CoinMemory {
@@ -45,6 +47,48 @@ export interface MemoryFile {
 
 const DATA_DIR = path.join(process.cwd(), 'data');
 const FILE = path.join(DATA_DIR, 'memory.json');
+const LEARNING_FILE = path.join(DATA_DIR, 'learning-memory.json');
+let learningData: LearningMemory = { version: 1, updatedAt: 0, records: [] };
+let learningLoaded: Promise<void> | null = null;
+
+async function ensureLearningMemory() {
+  if (learningLoaded) return learningLoaded;
+  learningLoaded = (async () => {
+    try { learningData = sanitizeMemory(JSON.parse(await fs.readFile(LEARNING_FILE, 'utf8'))); }
+    catch { learningData = { version: 1, updatedAt: Date.now(), records: [] }; }
+  })();
+  await learningLoaded;
+}
+
+async function persistLearningMemory() {
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  await fs.writeFile(LEARNING_FILE, JSON.stringify(learningData), 'utf8');
+}
+
+function contextAt(dec: Decision, ind: Indicators, i: number): LearningContext {
+  const atr = ind.atr14[i];
+  const priorAtr = i >= 14 ? ind.atr14[i - 14] : NaN;
+  const atrRatio = Number.isFinite(atr) && Number.isFinite(priorAtr) && priorAtr > 0 ? atr / priorAtr : 1;
+  const close = ind.close[i], sma50 = ind.sma50[i], roc = ind.roc10[i];
+  return {
+    score: dec.score, agreement: dec.agreement, atrRatio,
+    trend: Number.isFinite(sma50) ? (close >= sma50 ? 'up' : 'down') : 'unknown',
+    momentum: Number.isFinite(roc) ? (roc >= 0 ? 'positive' : 'negative') : 'unknown',
+    action: dec.action,
+  };
+}
+
+async function absorbResolvedSignals(signals: MemSignal[]) {
+  await ensureLearningMemory();
+  let changed = false;
+  for (const sig of signals) {
+    if (sig.status === 'open') continue;
+    const before = learningData.records.length;
+    learningData = recordOutcome(learningData, sig as Parameters<typeof recordOutcome>[1]);
+    if (learningData.records.length !== before) changed = true;
+  }
+  if (changed) await persistLearningMemory();
+}
 const MAX_SIGNALS_PER_COIN = 300;
 const HORIZON = 8; // شموع متابعة النتيجة (8 × 15 دقيقة = ساعتان)
 const MONITOR_INTERVAL = '15m';
@@ -86,21 +130,31 @@ function evaluateSignalFromCandles(sig: MemSignal, candles: Candle[]): MemSignal
     if (cd.t <= sig.time) continue;
     if (cd.t > horizonEnd) break;
     if (sig.action === 'BUY') {
+      // If a candle touches both target and stop, resolve conservatively as a stop loss.
+      if (cd.h >= sig.target && cd.l <= sig.stop) {
+        updated = { ...sig, status: 'loss', exitTime: cd.t, exitPrice: sig.stop, pnlPct: ((sig.stop - sig.entry) / sig.entry) * 100, reason: 'stop_hit_same_candle' };
+        return updated;
+      }
       if (cd.h >= sig.target) {
-        updated = { ...sig, status: 'win', exitTime: cd.t, exitPrice: sig.target };
+        updated = { ...sig, status: 'win', exitTime: cd.t, exitPrice: sig.target, pnlPct: ((sig.target - sig.entry) / sig.entry) * 100 * (sig.action === 'BUY' ? 1 : -1) };
         return updated;
       }
       if (cd.l <= sig.stop) {
-        updated = { ...sig, status: 'loss', exitTime: cd.t, exitPrice: sig.stop };
+        updated = { ...sig, status: 'loss', exitTime: cd.t, exitPrice: sig.stop, pnlPct: ((sig.stop - sig.entry) / sig.entry) * 100 * (sig.action === 'BUY' ? 1 : -1), reason: 'stop_hit' };
         return updated;
       }
     } else {
+      // Same-bar target/stop ambiguity is pessimistically treated as a loss.
+      if (cd.l <= sig.target && cd.h >= sig.stop) {
+        updated = { ...sig, status: 'loss', exitTime: cd.t, exitPrice: sig.stop, pnlPct: ((sig.stop - sig.entry) / sig.entry) * -100, reason: 'stop_hit_same_candle' };
+        return updated;
+      }
       if (cd.l <= sig.target) {
-        updated = { ...sig, status: 'win', exitTime: cd.t, exitPrice: sig.target };
+        updated = { ...sig, status: 'win', exitTime: cd.t, exitPrice: sig.target, pnlPct: ((sig.target - sig.entry) / sig.entry) * 100 * (sig.action === 'BUY' ? 1 : -1) };
         return updated;
       }
       if (cd.h >= sig.stop) {
-        updated = { ...sig, status: 'loss', exitTime: cd.t, exitPrice: sig.stop };
+        updated = { ...sig, status: 'loss', exitTime: cd.t, exitPrice: sig.stop, pnlPct: ((sig.stop - sig.entry) / sig.entry) * 100 * (sig.action === 'BUY' ? 1 : -1), reason: 'stop_hit' };
         return updated;
       }
     }
@@ -114,7 +168,7 @@ function evaluateSignalFromCandles(sig: MemSignal, candles: Candle[]): MemSignal
     const dir = sig.action === 'BUY' ? 1 : -1;
     const pnl = ((exitCandle.c - sig.entry) / sig.entry) * 100 * dir;
     const status: SignalStatus = pnl >= 0.4 ? 'win' : pnl <= -0.4 ? 'loss' : 'neutral';
-    return { ...sig, status, exitTime: exitCandle.t, exitPrice: exitCandle.c, pnlPct: pnl };
+    return { ...sig, status, exitTime: exitCandle.t, exitPrice: exitCandle.c, pnlPct: pnl, reason: status === 'loss' ? 'horizon_expiry_loss' : status === 'win' ? 'horizon_expiry_win' : 'horizon_expiry_neutral' };
   }
   // أفق المتابعة لم يكتمل بعد -> تبقى مفتوحة
   return sig;
@@ -142,6 +196,7 @@ export class MemoryStore {
     }
     bootstrapping = (async () => {
       await fs.mkdir(DATA_DIR, { recursive: true });
+      await ensureLearningMemory();
       let loaded = false;
       try {
         const raw = await fs.readFile(FILE, 'utf8');
@@ -158,6 +213,7 @@ export class MemoryStore {
         await this.backfillAll();
         await persist(true);
       }
+      for (const mem of Object.values(data!.coins)) await absorbResolvedSignals(mem.signals);
     })();
     await bootstrapping;
     bootstrapping = null;
@@ -169,8 +225,8 @@ export class MemoryStore {
     if (!data) data = { version: 1, updatedAt: Date.now(), coins: {} };
     for (const coin of COINS) {
       try {
-        const { candles } = await getKlines(coin.symbol, MONITOR_INTERVAL, KLINE_LIMIT);
-        this.backfillCoin(coin.symbol, candles);
+        const { candles, source } = await getKlines(coin.symbol, MONITOR_INTERVAL, KLINE_LIMIT);
+        if (source === 'live') this.backfillCoin(coin.symbol, candles);
       } catch {
         // تجاهل العملة عند فشل الجلب
       }
@@ -202,6 +258,7 @@ export class MemoryStore {
           conf: dec.confidence,
           status: 'open',
           reason: dec.reasons.find((r) => !r.startsWith('تقلب')) ?? '',
+          context: contextAt(dec, ind, i),
         };
         mem.signals.push(evaluateSignalFromCandles(sig, candles));
         lastSigTime = candles[i].t;
@@ -222,17 +279,23 @@ export class MemoryStore {
     symbol: string,
     candles: Candle[],
     ind: Indicators,
-    dec: Decision
-  ): Promise<{ lastAction: string; stats: ReturnType<typeof statsOfCoin> }> {
+    dec: Decision,
+    source: 'live' | 'sim' = 'live'
+  ): Promise<{ lastAction: string; stats: ReturnType<typeof statsOfCoin>; learning: ReturnType<typeof applyLossMemory> }> {
     const mem = await this.coinMem(symbol);
+    const currentContext = contextAt(dec, ind, candles.length - 1);
+    const learning = applyLossMemory(learningData, { symbol, action: dec.action, context: currentContext });
+    if (source === 'sim') return { lastAction: mem.lastAction, stats: statsOfCoin(mem), learning };
     // 1) تقييم الإشارات المفتوحة بالسعر الحالي
     mem.signals = mem.signals.map((s) => evaluateSignalFromCandles(s, candles));
+    await absorbResolvedSignals(mem.signals);
+    const effectiveAction = learning.action;
     // 2) تسجيل إشارة جديدة إذا تغيّرت حالة النموذج (مع فترة تهدئة)
     const lastSig = mem.signals[mem.signals.length - 1];
     const lastSigTime = lastSig ? lastSig.time : 0;
     if (
-      dec.action !== 'WAIT' &&
-      dec.action !== (mem.lastAction as Verdict) &&
+      effectiveAction !== 'WAIT' &&
+      effectiveAction !== (mem.lastAction as Verdict) &&
       dec.levels &&
       Date.now() - lastSigTime >= COOLDOWN_MS
     ) {
@@ -240,14 +303,15 @@ export class MemoryStore {
       const sig: MemSignal = {
         id: `${symbol}-${lastCandle.t}`,
         symbol,
-        action: dec.action,
+        action: effectiveAction,
         time: lastCandle.t,
         entry: dec.levels.entry,
         target: dec.levels.target,
         stop: dec.levels.stop,
         conf: dec.confidence,
         status: 'open',
-        reason: dec.reasons.find((r) => !r.startsWith('تقلب')) ?? '',
+        reason: learning.blocked ? (learning.reason ?? '') : (dec.reasons.find((r) => !r.startsWith('تقلب')) ?? ''),
+        context: { ...currentContext, action: effectiveAction },
       };
       // إزالة إشارة قديمة بنفس الطابع الزمني (تفادي التكرار)
       mem.signals = mem.signals.filter((s) => s.id !== sig.id);
@@ -256,11 +320,11 @@ export class MemoryStore {
         mem.signals = mem.signals.slice(-MAX_SIGNALS_PER_COIN);
       }
     }
-    mem.lastAction = dec.action;
+    mem.lastAction = effectiveAction;
     data!.coins[symbol] = mem;
     data!.updatedAt = Date.now();
     await persist();
-    return { lastAction: mem.lastAction, stats: statsOfCoin(mem) };
+    return { lastAction: mem.lastAction, stats: statsOfCoin(mem), learning };
   }
 
   static async coinMem(symbol: string): Promise<CoinMemory> {
@@ -315,9 +379,23 @@ export class MemoryStore {
     return all.sort((a, b) => b.time - a.time).slice(0, count);
   }
 
-  static async reset() {
+  static async reset(symbol?: string) {
+    if (symbol) {
+      await this.ready();
+      await ensureLearningMemory();
+      data!.coins[symbol] = { lastAction: 'WAIT', signals: [] };
+      learningData.records = learningData.records.filter((r) => r.symbol !== symbol);
+      learningData.updatedAt = Date.now();
+      data!.updatedAt = Date.now();
+      await persist(true);
+      await persistLearningMemory();
+      return;
+    }
     data = null;
+    learningData = { version: 1, updatedAt: Date.now(), records: [] };
+    learningLoaded = null;
     await fs.rm(FILE, { force: true }).catch(() => {});
+    await fs.rm(LEARNING_FILE, { force: true }).catch(() => {});
     await this.ready();
   }
 }

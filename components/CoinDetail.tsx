@@ -56,6 +56,11 @@ function DecisionCard({ d, coin, trust }: { d: AnalyzeData['decision']; coin: An
         <div className="sig-conf" style={{ textAlign: 'center' }}>
           <div style={{ fontSize: 17, fontWeight: 700 }}>{d.agreement}%</div>
           <div style={{ fontSize: 9.5, color: 'var(--muted)' }}>اتفاق المؤشرات</div>
+          {d.learning.evidenceCount > 0 && (
+            <div style={{ fontSize: 9, color: d.learning.blocked ? 'var(--red)' : 'var(--muted)', marginTop: 4, maxWidth: 110 }}>
+              ذاكرة الحالات: {d.learning.evidenceCount} مشابهة · {d.learning.similarLosses} خسائر · معدل سلبي {Math.round(d.learning.adverseRate * 100)}%
+            </div>
+          )}
         </div>
       </div>
 
