@@ -369,7 +369,18 @@ export class MemoryStore {
     return all.sort((a, b) => b.time - a.time).slice(0, count);
   }
 
-  static async reset() {
+  static async reset(symbol?: string) {
+    if (symbol) {
+      await this.ready();
+      await ensureLearningMemory();
+      data!.coins[symbol] = { lastAction: 'WAIT', signals: [] };
+      learningData.records = learningData.records.filter((r) => r.symbol !== symbol);
+      learningData.updatedAt = Date.now();
+      data!.updatedAt = Date.now();
+      await persist(true);
+      await persistLearningMemory();
+      return;
+    }
     data = null;
     learningData = { version: 1, updatedAt: Date.now(), records: [] };
     learningLoaded = null;
