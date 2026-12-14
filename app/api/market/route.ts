@@ -2,13 +2,22 @@ import { NextResponse } from 'next/server';
 import { COINS } from '@/lib/coins';
 import { getKlines, marketSummary } from '@/lib/binance';
 import { computeAll } from '@/lib/indicators';
-import { decideAt } from '@/lib/engine';
+import { decideAt, BUY_TH } from '@/lib/engine';
+import { learningProfileFor } from '@/lib/learning';
 import { MemoryStore } from '@/lib/memory';
 
-/** شاشة السوق: كل عملة + توصية النموذج الحالية */
+/** شاشة السوق: كل عملة + توصية النموذج الحالية + سياق الهبوط */
 export async function GET(request: Request) {
   void new URL(request.url).searchParams; // ضمان الديناميكية
   try {
+    // شموع بيتكوين كمرجع لعدوى السوق (يأتي من الذاكرة المؤقتة للبيانات الحية)
+    const btcCandles = (await getKlines('BTCUSDT', '15m', 500)).candles;
+    const n = btcCandles.length;
+    const btcDropNow =
+      n > 6 && btcCandles[n - 7].c > 0
+        ? ((btcCandles[n - 1].c - btcCandles[n - 7].c) / btcCandles[n - 7].c) * 100
+        : undefined;
+
     const out = [] as unknown[];
     let source: 'live' | 'sim' = 'live';
     for (const coin of COINS) {
@@ -16,7 +25,14 @@ export async function GET(request: Request) {
       if (src === 'sim') source = 'sim';
       const ind = computeAll(candles);
       const i = candles.length - 1;
-      const dec = decideAt(ind, i);
+      // الأوزان المتعلمة لهذه العملة (إن اعتمدتها حلقة التدريب الذاتي)
+      const signals = await MemoryStore.rawSignals(coin.symbol);
+      const profile = learningProfileFor(coin.symbol, signals);
+      const btcDropPct = coin.symbol === 'BTCUSDT' ? undefined : btcDropNow;
+      const dec = decideAt(ind, i, BUY_TH, {
+        mult: profile.adopted ? profile.multipliers : null,
+        btcDropPct,
+      });
       const sum = marketSummary(candles);
       const mem = await MemoryStore.updateCoin(coin.symbol, candles, ind, dec);
       const conf = Math.max(5, Math.min(98, Math.round(dec.confidence * mem.stats.trust)));
@@ -34,6 +50,11 @@ export async function GET(request: Request) {
         trust: Number(mem.stats.trust.toFixed(2)),
         accuracy: mem.stats.accuracy === null ? null : Number((mem.stats.accuracy * 100).toFixed(0)),
         signals: mem.stats.total,
+        weightsUsed: dec.weightsUsed,
+        drop:
+          dec.ctx && dec.ctx.verdict !== 'none'
+            ? { verdict: dec.ctx.verdict, label: dec.ctx.label }
+            : null,
       });
     }
     return NextResponse.json({ coins: out, source, updatedAt: Date.now() });

@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server';
 import { COIN_MAP, COINS } from '@/lib/coins';
 import { getKlines, marketSummary } from '@/lib/binance';
 import { computeAll } from '@/lib/indicators';
-import { decideAt } from '@/lib/engine';
+import { decideAt, BUY_TH } from '@/lib/engine';
+import { learningProfileFor } from '@/lib/learning';
 import { MemoryStore } from '@/lib/memory';
 
 const TIMEFRAMES = ['15m', '1h', '4h', '1d'] as const;
@@ -13,7 +14,7 @@ const TF_AR: Record<string, string> = {
   '1d': 'يوم',
 };
 
-/** شاشة العملة: شموع + مؤشرات + توصية + ذاكرة العملة */
+/** شاشة العملة: شموع + مؤشرات + توصية + سياق الهبوط + ذاكرة العملة */
 export async function GET(request: Request) {
   try {
     const url = new URL(request.url);
@@ -29,7 +30,22 @@ export async function GET(request: Request) {
     const { candles, source } = await getKlines(symbol, '15m', 500);
     const ind = computeAll(candles);
     const i = candles.length - 1;
-    const dec = decideAt(ind, i);
+
+    // عدوى بيتكوين لمصنف الهبوط + الأوزان المتعلمة لهذه العملة
+    let btcDropPct: number | undefined;
+    if (symbol !== 'BTCUSDT') {
+      const btcCandles = (await getKlines('BTCUSDT', '15m', 500)).candles;
+      const n = btcCandles.length;
+      if (n > 6 && btcCandles[n - 7].c > 0) {
+        btcDropPct = ((btcCandles[n - 1].c - btcCandles[n - 7].c) / btcCandles[n - 7].c) * 100;
+      }
+    }
+    const signals = await MemoryStore.rawSignals(symbol);
+    const profile = learningProfileFor(symbol, signals);
+    const dec = decideAt(ind, i, BUY_TH, {
+      mult: profile.adopted ? profile.multipliers : null,
+      btcDropPct,
+    });
     const sum = marketSummary(candles);
 
     // 2) تحديث الذاكرة وتطبيق درجة الثقة المتراكمة
@@ -70,13 +86,14 @@ export async function GET(request: Request) {
         confidence,
         rawConfidence: dec.confidence,
         agreement: Number((dec.agreement * 100).toFixed(0)),
+        weightsUsed: dec.weightsUsed,
         factors: dec.factors.map((f) => ({
           key: f.key,
           label: f.label,
           display: f.display,
           verdict: f.verdict,
           score: Number(f.score.toFixed(2)),
-          weight: f.weight,
+          weight: Number(f.weight.toFixed(2)),
           note: f.note,
         })),
         reasons: dec.reasons,
@@ -95,6 +112,27 @@ export async function GET(request: Request) {
             }
           : null,
       },
+      context: dec.ctx
+        ? {
+            verdict: dec.ctx.verdict,
+            label: dec.ctx.label,
+            score: Number(dec.ctx.score.toFixed(2)),
+            reasons: dec.ctx.reasons,
+            features: {
+              dropAtr: Number(dec.ctx.features.dropAtr.toFixed(2)),
+              dropPct: Number(dec.ctx.features.dropPct.toFixed(2)),
+              volumeRatio: Number(dec.ctx.features.volumeRatio.toFixed(2)),
+              btcDropPct: dec.ctx.features.btcDropPct,
+            },
+          }
+        : null,
+      learning: {
+        adopted: profile.adopted,
+        samples: profile.samples,
+        accBase: profile.accBase === null ? null : Number((profile.accBase * 100).toFixed(0)),
+        accLearned:
+          profile.accLearned === null ? null : Number((profile.accLearned * 100).toFixed(0)),
+      },
       memory: {
         stats: {
           total: mem.stats.total,
@@ -106,6 +144,7 @@ export async function GET(request: Request) {
             mem.stats.accuracy === null ? null : Number((mem.stats.accuracy * 100).toFixed(0)),
           trust: Number(trust.toFixed(2)),
         },
+        drop: mem.stats.drop,
         recentSignals: recent,
       },
     });
@@ -115,7 +154,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  // تصفير الذاكرة وإعادة بنائها من التاريخ
+  // تصفير الذاكرة وإعادة بنائها من التاريخ (بصيغة التدريب الذاتي الجديدة)
   try {
     const url = new URL(request.url);
     const symbol = url.searchParams.get('symbol');
