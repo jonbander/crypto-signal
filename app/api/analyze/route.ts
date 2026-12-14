@@ -120,11 +120,11 @@ export async function POST(request: Request) {
   try {
     const url = new URL(request.url);
     const symbol = url.searchParams.get('symbol');
-    if (symbol && COIN_MAP.get(symbol)) {
-      return NextResponse.json({ error: 'رمز غير مدعوم' }, { status: 400 });
+    if (symbol && !COIN_MAP.get(symbol)) {
+      return NextResponse.json({ error: 'رمز غير معروف' }, { status: 400 });
     }
     void COINS;
-    await MemoryStore.reset();
+    await MemoryStore.reset(symbol ?? undefined);
     return NextResponse.json({ ok: true, reset: true });
   } catch (e) {
     return NextResponse.json({ error: String(e) }, { status: 500 });
