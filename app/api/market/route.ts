@@ -15,10 +15,10 @@ export async function GET(request: Request) {
       const { candles, source: src } = await getKlines(coin.symbol, '15m', 500);
       if (src === 'sim') source = 'sim';
       const ind = computeAll(candles);
-      const i = candles.length - 1;
+      const i = Math.max(80, candles.length - 2);
       const dec = decideAt(ind, i);
       const sum = marketSummary(candles);
-      const mem = await MemoryStore.updateCoin(coin.symbol, candles, ind, dec);
+      const mem = await MemoryStore.updateCoin(coin.symbol, candles, ind, dec, src);
       const conf = Math.max(5, Math.min(98, Math.round(dec.confidence * mem.stats.trust)));
       out.push({
         symbol: coin.symbol,
