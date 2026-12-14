@@ -1,0 +1,323 @@
+import { promises as fs } from 'fs';
+import path from 'path';
+import type { Candle, Indicators } from './indicators';
+import { computeAll } from './indicators';
+import { decideAt, type Decision, type Verdict } from './engine';
+import { getKlines } from './binance';
+import { COINS } from './coins';
+
+/**
+ * الذاكرة المتراكمة للنموذج:
+ * - كل إشارة شراء/بيع تُسجَّل لحظة صدورها (دخول / هدف / وقف / ثقة)
+ * - تُقيَّم لاحقاً من حركة السعر الفعلية على مدى 8 شموع (ساعتين على إطار 15 دقيقة)
+ * - دقة العملة = نسبة الإشارات الصحيحة -> تُحوّل إلى درجة ثقة (trust)
+ *   تعدّل ثقة الإشارات القادمة على العملة نفسها
+ */
+
+export type SignalStatus = 'open' | 'win' | 'loss' | 'neutral';
+
+export interface MemSignal {
+  id: string;
+  symbol: string;
+  action: 'BUY' | 'SELL';
+  time: number;
+  entry: number;
+  target: number;
+  stop: number;
+  conf: number; // ثقة لحظة الإصدار
+  status: SignalStatus;
+  exitTime?: number;
+  exitPrice?: number;
+  pnlPct?: number;
+  reason?: string;
+}
+
+export interface CoinMemory {
+  lastAction: string; // آخر حالة للنموذج (لتفادي تكرار الإشارة)
+  signals: MemSignal[];
+}
+
+export interface MemoryFile {
+  version: 1;
+  updatedAt: number;
+  coins: Record<string, CoinMemory>;
+}
+
+const DATA_DIR = path.join(process.cwd(), 'data');
+const FILE = path.join(DATA_DIR, 'memory.json');
+const MAX_SIGNALS_PER_COIN = 300;
+const HORIZON = 8; // شموع متابعة النتيجة (8 × 15 دقيقة = ساعتان)
+const MONITOR_INTERVAL = '15m';
+const KLINE_LIMIT = 500;
+const INTERVAL_MS_15 = 900_000; // 15 دقيقة
+const COOLDOWN_MS = 3 * INTERVAL_MS_15; // تهدئة بين الإشارات (45 دقيقة)
+
+let data: MemoryFile | null = null;
+let bootstrapping: Promise<void> | null = null;
+let lastSave = 0;
+let saveQueued: Promise<void> | null = null;
+
+async function persist(force = false) {
+  if (!data) return;
+  const now = Date.now();
+  if (!force && now - lastSave < 10_000) {
+    if (!saveQueued) {
+      saveQueued = new Promise((res) =>
+        setTimeout(() => {
+          saveQueued = null;
+          void persist(true).then(res);
+        }, 10_000)
+      );
+    }
+    return;
+  }
+  lastSave = now;
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  await fs.writeFile(FILE, JSON.stringify(data), 'utf8');
+}
+
+function evaluateSignalFromCandles(sig: MemSignal, candles: Candle[]): MemSignal {
+  if (sig.status !== 'open') return sig;
+  const horizonEnd = sig.time + HORIZON * INTERVAL_MS_15;
+  let updated: MemSignal = sig;
+  // ابحث عن الشموع التالية للإشارة ضمن أفق المتابعة
+  for (let j = 0; j < candles.length; j++) {
+    const cd = candles[j];
+    if (cd.t <= sig.time) continue;
+    if (cd.t > horizonEnd) break;
+    if (sig.action === 'BUY') {
+      if (cd.h >= sig.target) {
+        updated = { ...sig, status: 'win', exitTime: cd.t, exitPrice: sig.target };
+        return updated;
+      }
+      if (cd.l <= sig.stop) {
+        updated = { ...sig, status: 'loss', exitTime: cd.t, exitPrice: sig.stop };
+        return updated;
+      }
+    } else {
+      if (cd.l <= sig.target) {
+        updated = { ...sig, status: 'win', exitTime: cd.t, exitPrice: sig.target };
+        return updated;
+      }
+      if (cd.h >= sig.stop) {
+        updated = { ...sig, status: 'loss', exitTime: cd.t, exitPrice: sig.stop };
+        return updated;
+      }
+    }
+  }
+  // انتهى أفق المتابعة دون لمس الهدف أو الوقف -> خروج عند آخر شمعة في الأفق
+  let exitCandle: Candle | null = null;
+  for (const cd of candles) {
+    if (cd.t > sig.time && cd.t <= horizonEnd) exitCandle = cd;
+  }
+  if (exitCandle) {
+    const dir = sig.action === 'BUY' ? 1 : -1;
+    const pnl = ((exitCandle.c - sig.entry) / sig.entry) * 100 * dir;
+    const status: SignalStatus = pnl >= 0.4 ? 'win' : pnl <= -0.4 ? 'loss' : 'neutral';
+    return { ...sig, status, exitTime: exitCandle.t, exitPrice: exitCandle.c, pnlPct: pnl };
+  }
+  // أفق المتابعة لم يكتمل بعد -> تبقى مفتوحة
+  return sig;
+}
+
+function statsOfCoin(mem: CoinMemory) {
+  const total = mem.signals.length;
+  const open = mem.signals.filter((s) => s.status === 'open').length;
+  const wins = mem.signals.filter((s) => s.status === 'win').length;
+  const losses = mem.signals.filter((s) => s.status === 'loss').length;
+  const neutral = mem.signals.filter((s) => s.status === 'neutral').length;
+  const decided = wins + losses;
+  const accuracy = decided > 0 ? wins / decided : null;
+  const trust = decided >= 5 && accuracy !== null ? Math.min(1.4, Math.max(0.6, 0.6 + accuracy * 0.8)) : 1.0;
+  return { total, open, wins, losses, neutral, accuracy, trust, decided };
+}
+
+export class MemoryStore {
+  /** تحميل الذاكرة، وإنشاءها أول مرة عبر مسح تاريخ 500 شمعة لكل عملة */
+  static async ready(): Promise<MemoryFile> {
+    if (data) return data;
+    if (bootstrapping) {
+      await bootstrapping;
+      return data as MemoryFile;
+    }
+    bootstrapping = (async () => {
+      await fs.mkdir(DATA_DIR, { recursive: true });
+      let loaded = false;
+      try {
+        const raw = await fs.readFile(FILE, 'utf8');
+        const parsed = JSON.parse(raw) as MemoryFile;
+        if (parsed && parsed.version === 1 && parsed.coins) {
+          data = parsed;
+          loaded = true;
+        }
+      } catch {
+        loaded = false;
+      }
+      if (!loaded) {
+        data = { version: 1, updatedAt: Date.now(), coins: {} };
+        await this.backfillAll();
+        await persist(true);
+      }
+    })();
+    await bootstrapping;
+    bootstrapping = null;
+    return data as MemoryFile;
+  }
+
+  /** إعادة بناء الذاكرة من التاريخ (تشغيل أولي أو تصفير) */
+  static async backfillAll() {
+    if (!data) data = { version: 1, updatedAt: Date.now(), coins: {} };
+    for (const coin of COINS) {
+      try {
+        const { candles } = await getKlines(coin.symbol, MONITOR_INTERVAL, KLINE_LIMIT);
+        this.backfillCoin(coin.symbol, candles);
+      } catch {
+        // تجاهل العملة عند فشل الجلب
+      }
+    }
+    data.updatedAt = Date.now();
+  }
+
+  private static backfillCoin(symbol: string, candles: Candle[]) {
+    const mem: CoinMemory = { lastAction: 'WAIT', signals: [] };
+    const ind = computeAll(candles);
+    let lastAction: Verdict = 'WAIT';
+    let lastSigTime = 0;
+    for (let i = 80; i < candles.length; i++) {
+      const dec = decideAt(ind, i);
+      if (
+        dec.action !== 'WAIT' &&
+        dec.action !== lastAction &&
+        dec.levels &&
+        candles[i].t - lastSigTime >= COOLDOWN_MS
+      ) {
+        const sig: MemSignal = {
+          id: `${symbol}-${candles[i].t}`,
+          symbol,
+          action: dec.action,
+          time: candles[i].t,
+          entry: dec.levels.entry,
+          target: dec.levels.target,
+          stop: dec.levels.stop,
+          conf: dec.confidence,
+          status: 'open',
+          reason: dec.reasons.find((r) => !r.startsWith('تقلب')) ?? '',
+        };
+        mem.signals.push(evaluateSignalFromCandles(sig, candles));
+        lastSigTime = candles[i].t;
+      }
+      lastAction = dec.action;
+    }
+    mem.lastAction = lastAction;
+    if (mem.signals.length > MAX_SIGNALS_PER_COIN) {
+      mem.signals = mem.signals.slice(-MAX_SIGNALS_PER_COIN);
+    }
+    data!.coins[symbol] = mem;
+  }
+
+  /**
+   * تحديث لحظي: تقييم الإشارات المفتوحة + تسجيل إشارة جديدة عند تغيّر الحالة
+   */
+  static async updateCoin(
+    symbol: string,
+    candles: Candle[],
+    ind: Indicators,
+    dec: Decision
+  ): Promise<{ lastAction: string; stats: ReturnType<typeof statsOfCoin> }> {
+    const mem = await this.coinMem(symbol);
+    // 1) تقييم الإشارات المفتوحة بالسعر الحالي
+    mem.signals = mem.signals.map((s) => evaluateSignalFromCandles(s, candles));
+    // 2) تسجيل إشارة جديدة إذا تغيّرت حالة النموذج (مع فترة تهدئة)
+    const lastSig = mem.signals[mem.signals.length - 1];
+    const lastSigTime = lastSig ? lastSig.time : 0;
+    if (
+      dec.action !== 'WAIT' &&
+      dec.action !== (mem.lastAction as Verdict) &&
+      dec.levels &&
+      Date.now() - lastSigTime >= COOLDOWN_MS
+    ) {
+      const lastCandle = candles[candles.length - 1];
+      const sig: MemSignal = {
+        id: `${symbol}-${lastCandle.t}`,
+        symbol,
+        action: dec.action,
+        time: lastCandle.t,
+        entry: dec.levels.entry,
+        target: dec.levels.target,
+        stop: dec.levels.stop,
+        conf: dec.confidence,
+        status: 'open',
+        reason: dec.reasons.find((r) => !r.startsWith('تقلب')) ?? '',
+      };
+      // إزالة إشارة قديمة بنفس الطابع الزمني (تفادي التكرار)
+      mem.signals = mem.signals.filter((s) => s.id !== sig.id);
+      mem.signals.push(sig);
+      if (mem.signals.length > MAX_SIGNALS_PER_COIN) {
+        mem.signals = mem.signals.slice(-MAX_SIGNALS_PER_COIN);
+      }
+    }
+    mem.lastAction = dec.action;
+    data!.coins[symbol] = mem;
+    data!.updatedAt = Date.now();
+    await persist();
+    return { lastAction: mem.lastAction, stats: statsOfCoin(mem) };
+  }
+
+  static async coinMem(symbol: string): Promise<CoinMemory> {
+    await this.ready();
+    if (!data!.coins[symbol]) {
+      data!.coins[symbol] = { lastAction: 'WAIT', signals: [] };
+    }
+    return data!.coins[symbol];
+  }
+
+  static async statsFor(symbol: string) {
+    const mem = await this.coinMem(symbol);
+    return statsOfCoin(mem);
+  }
+
+  static async recentSignals(symbol: string, count = 12) {
+    const mem = await this.coinMem(symbol);
+    return [...mem.signals].slice(-count).reverse();
+  }
+
+  static async globalStats() {
+    await this.ready();
+    let wins = 0;
+    let losses = 0;
+    let neutral = 0;
+    let open = 0;
+    let total = 0;
+    const perCoin: Array<{ symbol: string; stats: ReturnType<typeof statsOfCoin> }> = [];
+    for (const coin of COINS) {
+      const mem = data!.coins[coin.symbol];
+      if (!mem) continue;
+      const st = statsOfCoin(mem);
+      wins += st.wins;
+      losses += st.losses;
+      neutral += st.neutral;
+      open += st.open;
+      total += st.total;
+      perCoin.push({ symbol: coin.symbol, stats: st });
+    }
+    const decided = wins + losses;
+    const accuracy = decided > 0 ? wins / decided : null;
+    return { wins, losses, neutral, open, total, accuracy, perCoin, updatedAt: data!.updatedAt };
+  }
+
+  static async allRecentSignals(count = 20) {
+    await this.ready();
+    const all: MemSignal[] = [];
+    for (const coin of COINS) {
+      const mem = data!.coins[coin.symbol];
+      if (mem) all.push(...mem.signals.slice(-count));
+    }
+    return all.sort((a, b) => b.time - a.time).slice(0, count);
+  }
+
+  static async reset() {
+    data = null;
+    await fs.rm(FILE, { force: true }).catch(() => {});
+    await this.ready();
+  }
+}
