@@ -13,6 +13,7 @@ import {
 
 export interface TimedJudgedSignal extends JudgedLike {
   time: number;
+  exitTime: number;
 }
 
 export interface TemporalSplit<T> {
@@ -37,17 +38,31 @@ export interface TemporalValidationReport {
 
 const MIN_HOLDOUT_SAMPLES = 8;
 
-/** Stable time-ordered split. No shuffling: later records are never used to fit. */
-export function chronologicalSplit<T extends { time: number }>(records: T[], holdoutRatio = 0.25): TemporalSplit<T> {
+/** Ordered split with an embargo: training labels must have settled before holdout starts. */
+export function chronologicalSplit<T extends { time: number; exitTime?: number }>(
+  records: T[],
+  holdoutRatio = 0.25,
+): TemporalSplit<T> {
   if (!Number.isFinite(holdoutRatio) || holdoutRatio <= 0 || holdoutRatio >= 1) {
     throw new RangeError('holdoutRatio must be between 0 and 1');
   }
   const ordered = [...records].sort((a, b) => a.time - b.time);
   const cut = Math.floor(ordered.length * (1 - holdoutRatio));
-  return { train: ordered.slice(0, cut), holdout: ordered.slice(cut), splitTime: cut > 0 && cut < ordered.length ? ordered[cut].time : null };
+  const holdout = ordered.slice(cut);
+  const splitTime = cut > 0 && cut < ordered.length ? holdout[0].time : null;
+  const earlier = ordered.slice(0, cut);
+  // Purge outcomes whose resolution crosses into the holdout interval.
+  const train = splitTime === null
+    ? earlier
+    : earlier.filter((record) => !Number.isFinite(record.exitTime) || (record.exitTime as number) < splitTime);
+  return { train, holdout, splitTime };
 }
 
-function netExpectancy(signals: JudgedLike[], weights: Record<WeightKey, number>, roundTripCostPct: number): { expectancy: number | null; n: number } {
+function netExpectancy(
+  signals: JudgedLike[],
+  weights: Record<WeightKey, number>,
+  roundTripCostPct: number,
+): { expectancy: number | null; n: number } {
   let total = 0;
   let n = 0;
   for (const signal of signals) {
@@ -72,18 +87,36 @@ function netExpectancy(signals: JudgedLike[], weights: Record<WeightKey, number>
 }
 
 /** Fits multipliers on earlier data; all adoption gates use the later holdout only. */
-export function validateLearningTemporally(symbol: string, records: TimedJudgedSignal[], holdoutRatio = 0.25, roundTripCostPct = 0.2): TemporalValidationReport {
-  if (!Number.isFinite(roundTripCostPct) || roundTripCostPct < 0) throw new RangeError('roundTripCostPct must be finite and non-negative');
-  const usable = records.filter((s) => s.status !== 'open' && s.factors && Number.isFinite(s.time));
+export function validateLearningTemporally(
+  symbol: string,
+  records: TimedJudgedSignal[],
+  holdoutRatio = 0.25,
+  roundTripCostPct = 0.2,
+): TemporalValidationReport {
+  if (!Number.isFinite(roundTripCostPct) || roundTripCostPct < 0) {
+    throw new RangeError('roundTripCostPct must be finite and non-negative');
+  }
+  const usable = records.filter((s) =>
+    s.status !== 'open' && s.factors && Number.isFinite(s.time) && Number.isFinite(s.exitTime),
+  );
   const split = chronologicalSplit(usable, holdoutRatio);
   const train = split.train;
   const holdout = split.holdout;
+
   const empty = (reason: string): TemporalValidationReport => ({
-    symbol, trainSamples: train.length, holdoutSamples: holdout.length, splitTime: split.splitTime,
-    baseAccuracy: accuracyWith(holdout, BASE_WEIGHTS).acc, candidateAccuracy: null,
+    symbol,
+    trainSamples: train.length,
+    holdoutSamples: holdout.length,
+    splitTime: split.splitTime,
+    baseAccuracy: accuracyWith(holdout, BASE_WEIGHTS).acc,
+    candidateAccuracy: null,
     baseNetExpectancyPct: netExpectancy(holdout, BASE_WEIGHTS, roundTripCostPct).expectancy,
-    candidateNetExpectancyPct: null, candidateMultipliers: null, adopted: false, reason,
+    candidateNetExpectancyPct: null,
+    candidateMultipliers: null,
+    adopted: false,
+    reason,
   });
+
   if (train.length < MIN_LEARN_SAMPLES) return empty('عينات التدريب أقل من الحد الأدنى؛ لا يتم التعلم.');
   if (holdout.length < MIN_HOLDOUT_SAMPLES) return empty('عينة الاختبار اللاحق أصغر من الحد الأدنى؛ النتيجة غير كافية.');
 
@@ -98,18 +131,36 @@ export function validateLearningTemporally(symbol: string, records: TimedJudgedS
   const candidateHoldout = accuracyWith(holdout, candidateWeights);
   const baseNet = netExpectancy(holdout, BASE_WEIGHTS, roundTripCostPct);
   const candidateNet = netExpectancy(holdout, candidateWeights, roundTripCostPct);
-  const enoughEvaluation = baseHoldout.n >= MIN_HOLDOUT_SAMPLES && candidateHoldout.n >= MIN_HOLDOUT_SAMPLES && baseNet.n >= MIN_HOLDOUT_SAMPLES && candidateNet.n >= MIN_HOLDOUT_SAMPLES;
-  const accuracyImproved = candidateHoldout.acc !== null && baseHoldout.acc !== null && candidateHoldout.acc > baseHoldout.acc + ADOPT_MARGIN;
-  const expectancyNotWorse = candidateNet.expectancy !== null && baseNet.expectancy !== null && candidateNet.expectancy >= baseNet.expectancy;
+
+  const enoughEvaluation = baseHoldout.n >= MIN_HOLDOUT_SAMPLES &&
+    candidateHoldout.n >= MIN_HOLDOUT_SAMPLES &&
+    baseNet.n >= MIN_HOLDOUT_SAMPLES &&
+    candidateNet.n >= MIN_HOLDOUT_SAMPLES;
+  const accuracyImproved = candidateHoldout.acc !== null &&
+    baseHoldout.acc !== null &&
+    candidateHoldout.acc > baseHoldout.acc + ADOPT_MARGIN;
+  const expectancyNotWorse = candidateNet.expectancy !== null &&
+    baseNet.expectancy !== null &&
+    candidateNet.expectancy >= baseNet.expectancy;
   const adopted = enoughEvaluation && accuracyImproved && expectancyNotWorse;
+
   return {
-    symbol, trainSamples: train.length, holdoutSamples: holdout.length, splitTime: split.splitTime,
-    baseAccuracy: baseHoldout.acc, candidateAccuracy: candidateHoldout.acc,
-    baseNetExpectancyPct: baseNet.expectancy, candidateNetExpectancyPct: candidateNet.expectancy,
-    candidateMultipliers: adopted ? multipliers : null, adopted,
-    reason: !enoughEvaluation ? 'عدد التقييمات الصالحة في الاختبار اللاحق غير كافٍ.'
-      : !accuracyImproved ? 'لم يتحقق هامش تحسن الدقة الاتجاهية المطلوب خارج التدريب.'
-        : !expectancyNotWorse ? 'التوقع الصافي بعد التكلفة تراجع؛ رُفضت الأوزان.'
+    symbol,
+    trainSamples: train.length,
+    holdoutSamples: holdout.length,
+    splitTime: split.splitTime,
+    baseAccuracy: baseHoldout.acc,
+    candidateAccuracy: candidateHoldout.acc,
+    baseNetExpectancyPct: baseNet.expectancy,
+    candidateNetExpectancyPct: candidateNet.expectancy,
+    candidateMultipliers: adopted ? multipliers : null,
+    adopted,
+    reason: !enoughEvaluation
+      ? 'عدد التقييمات الصالحة في الاختبار اللاحق غير كافٍ.'
+      : !accuracyImproved
+        ? 'لم يتحقق هامش تحسن الدقة الاتجاهية المطلوب خارج التدريب.'
+        : !expectancyNotWorse
+          ? 'التوقع الصافي بعد التكلفة تراجع؛ رُفضت الأوزان.'
           : 'اجتاز المرشح شروط الاختبار اللاحق؛ لا يعني ذلك ضمان الربحية.',
   };
 }
