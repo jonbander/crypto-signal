@@ -16,6 +16,23 @@ export interface CoinRow {
   trust: number;
   accuracy: number | null;
   signals: number;
+  weightsUsed?: 'base' | 'learned';
+  drop?: { verdict: string; label: string } | null;
+}
+
+export interface DropContextView {
+  verdict: 'none' | 'opportunity' | 'pullback' | 'warning' | 'collapse';
+  label: string;
+  score: number;
+  reasons: string[];
+  features?: { dropAtr: number; dropPct: number; volumeRatio: number; btcDropPct: number | null };
+}
+
+export interface DropStatsView {
+  oppTotal: number;
+  oppOk: number;
+  collTotal: number;
+  collOk: number;
 }
 
 export interface FactorView {
@@ -41,6 +58,9 @@ export interface SignalView {
   exitTime?: number;
   exitPrice?: number;
   pnlPct?: number;
+  mfe?: number;
+  mae?: number;
+  dropOk?: boolean;
 }
 
 export interface AnalyzeData {
@@ -58,11 +78,19 @@ export interface AnalyzeData {
     confidence: number;
     rawConfidence: number;
     agreement: number;
+    weightsUsed?: 'base' | 'learned';
     factors: FactorView[];
     reasons: string[];
     guard: string | null;
     levels: { entry: number; target: number; stop: number; riskReward: number } | null;
   };
+  context?: DropContextView | null;
+  learning?: {
+    adopted: boolean;
+    samples: number;
+    accBase: number | null;
+    accLearned: number | null;
+  } | null;
   memory: {
     stats: {
       total: number;
@@ -73,6 +101,7 @@ export interface AnalyzeData {
       accuracy: number | null;
       trust: number;
     };
+    drop?: DropStatsView;
     recentSignals: SignalView[];
   };
 }
@@ -100,6 +129,51 @@ export interface MemoryData {
     trust: number;
   }>;
   recent: SignalView[];
+}
+
+export interface EngineData {
+  global: {
+    total: number;
+    decided: number;
+    wins: number;
+    losses: number;
+    neutral: number;
+    open: number;
+    accuracy: number | null;
+    profitFactor: number | null;
+    expectancy: number | null;
+    drop: DropStatsView;
+    updatedAt: number;
+  };
+  learning: {
+    minSamples: number;
+    maxDrift: number;
+    adoptMargin: number;
+    coinsAdopted: number;
+    coinsConsidered: number;
+  };
+  curve: number[];
+  perCoin: Array<{
+    symbol: string;
+    nameAr: string;
+    total: number;
+    decided: number;
+    wins: number;
+    losses: number;
+    accuracy: number | null;
+    trust: number;
+    profitFactor: number | null;
+    expectancy: number | null;
+    drop: DropStatsView;
+    learning: {
+      samples: number;
+      adopted: boolean;
+      accBase: number | null;
+      accLearned: number | null;
+      multipliers: Record<string, number> | null;
+      reliability: Record<string, number>;
+    };
+  }>;
 }
 
 export function fmtPrice(p: number | null | undefined, decimals = 2): string {
@@ -145,4 +219,28 @@ export function coinColor(symbol: string): string {
 }
 export function coinInitials(symbol: string): string {
   return symbol.replace('USDT', '').slice(0, 3);
+}
+
+export function dropClass(v: string): string {
+  return v === 'opportunity'
+    ? 'opp'
+    : v === 'pullback'
+      ? 'pb'
+      : v === 'warning'
+        ? 'warn'
+        : v === 'collapse'
+          ? 'coll'
+          : 'none';
+}
+
+export function dropLabelAr(v: string): string {
+  return v === 'opportunity'
+    ? 'فرصة شراء صحية'
+    : v === 'pullback'
+      ? 'تصحيح طبيعي'
+      : v === 'warning'
+        ? 'هبوط مشوش — حذر'
+        : v === 'collapse'
+          ? 'احتمال انهيار'
+          : 'لا يوجد هبوط ملحوظ';
 }
