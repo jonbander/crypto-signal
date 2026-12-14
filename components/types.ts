@@ -54,6 +54,7 @@ export interface AnalyzeData {
   chart: { tf: string; tfAr: string; candles: Array<{ t: number; o: number; h: number; l: number; c: number; v: number }> };
   decision: {
     action: Verdict;
+    learning: { blocked: boolean; evidenceCount: number; similarLosses: number; adverseRate: number; reason: string | null };
     score: number;
     confidence: number;
     rawConfidence: number;
