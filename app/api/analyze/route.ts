@@ -28,12 +28,12 @@ export async function GET(request: Request) {
     // 1) بيانات مراقبة النموذج (15 دقيقة دائماً)
     const { candles, source } = await getKlines(symbol, '15m', 500);
     const ind = computeAll(candles);
-    const i = candles.length - 1;
+    const i = Math.max(80, candles.length - 2);
     const dec = decideAt(ind, i);
     const sum = marketSummary(candles);
 
     // 2) تحديث الذاكرة وتطبيق درجة الثقة المتراكمة
-    const mem = await MemoryStore.updateCoin(symbol, candles, ind, dec);
+    const mem = await MemoryStore.updateCoin(symbol, candles, ind, dec, source);
     const trust = mem.stats.trust;
     const confidence = Math.max(5, Math.min(98, Math.round(dec.confidence * trust)));
 
@@ -65,8 +65,9 @@ export async function GET(request: Request) {
         candles: chart.candles.slice(-90),
       },
       decision: {
-        action: dec.action,
-        score: Number(dec.score.toFixed(3)),
+        action: mem.learning.action,
+        learning: { blocked: mem.learning.blocked, evidenceCount: mem.learning.evidenceCount, similarLosses: mem.learning.similarLosses, adverseRate: mem.learning.adverseRate, reason: mem.learning.reason },
+        score: Number(dec.score.toFixed(3)), 
         confidence,
         rawConfidence: dec.confidence,
         agreement: Number((dec.agreement * 100).toFixed(0)),
@@ -79,9 +80,9 @@ export async function GET(request: Request) {
           weight: f.weight,
           note: f.note,
         })),
-        reasons: dec.reasons,
-        guard: dec.guard,
-        levels: dec.levels
+        reasons: mem.learning.reason ? [...dec.reasons, mem.learning.reason] : dec.reasons,
+        guard: dec.guard ?? mem.learning.reason,
+        levels: dec.levels && !mem.learning.blocked
           ? {
               entry: dec.levels.entry,
               target: dec.levels.target,
