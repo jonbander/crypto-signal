@@ -52,6 +52,7 @@ export async function GET(request: Request) {
             profile.accLearned === null ? null : Number((profile.accLearned * 100).toFixed(0)),
           multipliers: profile.multipliers,
           reliability: profile.reliability,
+          validationReason: profile.validationReason ?? null,
         },
       });
     }
