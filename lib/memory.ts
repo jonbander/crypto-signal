@@ -168,7 +168,7 @@ function evaluateSignalFromCandles(sig: MemSignal, candles: Candle[]): MemSignal
     const dir = sig.action === 'BUY' ? 1 : -1;
     const pnl = ((exitCandle.c - sig.entry) / sig.entry) * 100 * dir;
     const status: SignalStatus = pnl >= 0.4 ? 'win' : pnl <= -0.4 ? 'loss' : 'neutral';
-    return { ...sig, status, exitTime: exitCandle.t, exitPrice: exitCandle.c, pnlPct: pnl };
+    return { ...sig, status, exitTime: exitCandle.t, exitPrice: exitCandle.c, pnlPct: pnl, reason: status === 'loss' ? 'horizon_expiry_loss' : status === 'win' ? 'horizon_expiry_win' : 'horizon_expiry_neutral' };
   }
   // أفق المتابعة لم يكتمل بعد -> تبقى مفتوحة
   return sig;
