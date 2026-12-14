@@ -5,7 +5,7 @@ import type { TimedJudgedSignal } from '../lib/validation';
 
 const factors = { rsi: 0.5, macd: 0.5, ema: 0.5, trend: 0.5, bb: 0.5, roc: 0.5 };
 function sample(time: number, status: 'win' | 'loss' = 'win'): TimedJudgedSignal {
-  return { time, action: 'BUY', status, pnlPct: status === 'win' ? 1 : -1, factors };
+  return { time, exitTime: time + 0.1, action: 'BUY', status, pnlPct: status === 'win' ? 1 : -1, factors };
 }
 
 test('chronological split sorts and reserves later records for holdout', () => {
@@ -13,6 +13,17 @@ test('chronological split sorts and reserves later records for holdout', () => {
   assert.deepEqual(split.train.map((s) => s.time), [10, 20, 30]);
   assert.deepEqual(split.holdout.map((s) => s.time), [40]);
   assert.equal(split.splitTime, 40);
+});
+
+test('chronological split purges a training label settled at holdout boundary', () => {
+  const split = chronologicalSplit([
+    { time: 1, exitTime: 1.5 },
+    { time: 2, exitTime: 2.5 },
+    { time: 3, exitTime: 4 },
+    { time: 4, exitTime: 4.5 },
+  ], 0.25);
+  assert.deepEqual(split.train.map((s) => s.time), [1, 2]);
+  assert.deepEqual(split.holdout.map((s) => s.time), [4]);
 });
 
 test('chronological split rejects invalid ratios', () => {
