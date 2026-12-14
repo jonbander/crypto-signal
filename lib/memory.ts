@@ -130,21 +130,31 @@ function evaluateSignalFromCandles(sig: MemSignal, candles: Candle[]): MemSignal
     if (cd.t <= sig.time) continue;
     if (cd.t > horizonEnd) break;
     if (sig.action === 'BUY') {
+      // If a candle touches both target and stop, resolve conservatively as a stop loss.
+      if (cd.h >= sig.target && cd.l <= sig.stop) {
+        updated = { ...sig, status: 'loss', exitTime: cd.t, exitPrice: sig.stop, pnlPct: ((sig.stop - sig.entry) / sig.entry) * 100, reason: 'stop_hit_same_candle' };
+        return updated;
+      }
       if (cd.h >= sig.target) {
         updated = { ...sig, status: 'win', exitTime: cd.t, exitPrice: sig.target, pnlPct: ((sig.target - sig.entry) / sig.entry) * 100 * (sig.action === 'BUY' ? 1 : -1) };
         return updated;
       }
       if (cd.l <= sig.stop) {
-        updated = { ...sig, status: 'loss', exitTime: cd.t, exitPrice: sig.stop, pnlPct: ((sig.stop - sig.entry) / sig.entry) * 100 * (sig.action === 'BUY' ? 1 : -1) };
+        updated = { ...sig, status: 'loss', exitTime: cd.t, exitPrice: sig.stop, pnlPct: ((sig.stop - sig.entry) / sig.entry) * 100 * (sig.action === 'BUY' ? 1 : -1), reason: 'stop_hit' };
         return updated;
       }
     } else {
+      // Same-bar target/stop ambiguity is pessimistically treated as a loss.
+      if (cd.l <= sig.target && cd.h >= sig.stop) {
+        updated = { ...sig, status: 'loss', exitTime: cd.t, exitPrice: sig.stop, pnlPct: ((sig.stop - sig.entry) / sig.entry) * -100, reason: 'stop_hit_same_candle' };
+        return updated;
+      }
       if (cd.l <= sig.target) {
         updated = { ...sig, status: 'win', exitTime: cd.t, exitPrice: sig.target, pnlPct: ((sig.target - sig.entry) / sig.entry) * 100 * (sig.action === 'BUY' ? 1 : -1) };
         return updated;
       }
       if (cd.h >= sig.stop) {
-        updated = { ...sig, status: 'loss', exitTime: cd.t, exitPrice: sig.stop, pnlPct: ((sig.stop - sig.entry) / sig.entry) * 100 * (sig.action === 'BUY' ? 1 : -1) };
+        updated = { ...sig, status: 'loss', exitTime: cd.t, exitPrice: sig.stop, pnlPct: ((sig.stop - sig.entry) / sig.entry) * 100 * (sig.action === 'BUY' ? 1 : -1), reason: 'stop_hit' };
         return updated;
       }
     }
