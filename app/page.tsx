@@ -39,6 +39,11 @@ function CoinCard({ coin, onOpen }: { coin: CoinRow; onOpen: (s: string) => void
           {v === 'BUY' ? 'شراء' : v === 'SELL' ? 'بيع' : 'انتظار'}
         </span>
         <span className="sig-conf num">ثقة {coin.confidence}%</span>
+        {coin.learning?.blocked && (
+          <span style={{ color: 'var(--red)', fontSize: 9.5, fontWeight: 700 }}>
+            ذاكرة الخسائر: امتناع
+          </span>
+        )}
       </div>
     </div>
   );
