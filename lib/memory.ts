@@ -215,8 +215,8 @@ export class MemoryStore {
     if (!data) data = { version: 1, updatedAt: Date.now(), coins: {} };
     for (const coin of COINS) {
       try {
-        const { candles } = await getKlines(coin.symbol, MONITOR_INTERVAL, KLINE_LIMIT);
-        this.backfillCoin(coin.symbol, candles);
+        const { candles, source } = await getKlines(coin.symbol, MONITOR_INTERVAL, KLINE_LIMIT);
+        if (source === 'live') this.backfillCoin(coin.symbol, candles);
       } catch {
         // تجاهل العملة عند فشل الجلب
       }
@@ -269,14 +269,16 @@ export class MemoryStore {
     symbol: string,
     candles: Candle[],
     ind: Indicators,
-    dec: Decision
+    dec: Decision,
+    source: 'live' | 'sim' = 'live'
   ): Promise<{ lastAction: string; stats: ReturnType<typeof statsOfCoin>; learning: ReturnType<typeof applyLossMemory> }> {
     const mem = await this.coinMem(symbol);
+    const currentContext = contextAt(dec, ind, candles.length - 1);
+    const learning = applyLossMemory(learningData, { symbol, action: dec.action, context: currentContext });
+    if (source === 'sim') return { lastAction: mem.lastAction, stats: statsOfCoin(mem), learning };
     // 1) تقييم الإشارات المفتوحة بالسعر الحالي
     mem.signals = mem.signals.map((s) => evaluateSignalFromCandles(s, candles));
     await absorbResolvedSignals(mem.signals);
-    const currentContext = contextAt(dec, ind, candles.length - 1);
-    const learning = applyLossMemory(learningData, { symbol, action: dec.action, context: currentContext });
     const effectiveAction = learning.action;
     // 2) تسجيل إشارة جديدة إذا تغيّرت حالة النموذج (مع فترة تهدئة)
     const lastSig = mem.signals[mem.signals.length - 1];
