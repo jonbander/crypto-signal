@@ -5,7 +5,9 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test:validation": "rm -rf .test-dist && tsc --target ES2020 --module commonjs --moduleResolution node --outDir .test-dist --esModuleInterop --skipLibCheck lib/learning.ts lib/validation.ts tests/learning-validation.test.ts && node --test .test-dist/tests/learning-validation.test.js && rm -rf .test-dist"
   },
   "dependencies": {
     "next": "16.5.1",
