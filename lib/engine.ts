@@ -1,4 +1,6 @@
 import type { Indicators } from './indicators';
+import { classifyMarket, type DropContext } from './context';
+import { BASE_WEIGHTS, type Multipliers, type WeightKey } from './learning';
 
 export type Verdict = 'BUY' | 'SELL' | 'WAIT';
 
@@ -19,6 +21,13 @@ export interface Levels {
   stop: number;
 }
 
+export interface DecideOpts {
+  /** مضاعفات أوزان متعلمة لهذه العملة (من حلقة التدريب الذاتي) */
+  mult?: Multipliers | null;
+  /** تغير بيتكوين الأخير % — عدوى السوق لمصنف الهبوط */
+  btcDropPct?: number;
+}
+
 export interface Decision {
   action: Verdict;
   score: number;
@@ -29,10 +38,10 @@ export interface Decision {
   guard: string | null; // حارس التقلب
   levels: Levels | null;
   atr: number;
+  ctx: DropContext | null; // سياق الهبوط: فرصة أم انهيار
+  weightsUsed: 'base' | 'learned'; // هل استخدم القرار أوزاناً متعلمة؟
 }
 
-// أوزان المؤشرات: اتجاه/زخم يقود، والمؤشرات العكسية تعمل داخل الاتجاه فقط
-const WEIGHTS = { rsi: 0.9, macd: 1.2, ema: 1.1, trend: 0.8, bb: 0.7, roc: 0.6 };
 export const BUY_TH = 0.3; // عتبة إصدار توصية
 
 function clamp(x: number, a: number, b: number) {
@@ -51,10 +60,23 @@ function verdictOf(score: number): Verdict {
  * الفلسفة: مؤشرات الاتجاه والزخم (MACD، EMA، متوسط 50، الزخم) تحدد الاتجاه،
  * والمؤشرات العكسية (RSI وبولينجر) تُستخدم فقط "داخل" الاتجاه لالتقاط توقيت الدخول:
  * شراء عند التصحيح في الاتجاه الصاعد، وبيع عند الارتداد في الاتجاه الهابط.
+ *
+ * فوق ذلك:
+ * - مصنف سياق الهبوط يميز «التصحيح الصحي» عن «الانهيار»: انهيار محتمل يحظر الشراء
+ *   مؤقتاً حتى لو بدا المجموع إيجابياً (حماية من التقاط السكين الساقطة)، وفرصة صحية
+ *   داخل اتجاه صاعد ترفع ثقة الشراء.
+ * - أوزان المؤشرات قد تكون متعلمة لكل عملة من حلقة التدريب الذاتي (opts.mult).
  */
-export function decideAt(ind: Indicators, i: number, th: number = BUY_TH): Decision {
+export function decideAt(
+  ind: Indicators,
+  i: number,
+  th: number = BUY_TH,
+  opts: DecideOpts = {}
+): Decision {
   const c = ind.close[i];
   const atrV = isFinite(ind.atr14[i]) ? ind.atr14[i] : c * 0.015;
+  const mult = opts.mult;
+  const W = (k: WeightKey): number => BASE_WEIGHTS[k] * (mult?.[k] ?? 1);
   const factors: Factor[] = [];
 
   // اتجاه الاترند المحلي (أساس البوابة للمؤشرات العكسية)
@@ -88,7 +110,7 @@ export function decideAt(ind: Indicators, i: number, th: number = BUY_TH): Decis
     display: isFinite(r) ? f2(r) : '—',
     verdict: verdictOf(rsiScore),
     score: rsiScore,
-    weight: WEIGHTS.rsi,
+    weight: W('rsi'),
     note: rsiNote,
   });
 
@@ -115,7 +137,7 @@ export function decideAt(ind: Indicators, i: number, th: number = BUY_TH): Decis
     display: isFinite(h) ? h.toFixed(ind.close[i] > 100 ? 2 : 4) : '—',
     verdict: verdictOf(macdScore),
     score: macdScore,
-    weight: WEIGHTS.macd,
+    weight: W('macd'),
     note: macdNote,
   });
 
@@ -135,7 +157,7 @@ export function decideAt(ind: Indicators, i: number, th: number = BUY_TH): Decis
     display: isFinite(gapPct) ? `${gapPct >= 0 ? '+' : ''}${gapPct.toFixed(2)}%` : '—',
     verdict: verdictOf(emaScore),
     score: emaScore,
-    weight: WEIGHTS.ema,
+    weight: W('ema'),
     note: emaNote,
   });
 
@@ -155,7 +177,7 @@ export function decideAt(ind: Indicators, i: number, th: number = BUY_TH): Decis
       : '—',
     verdict: verdictOf(trendScore),
     score: trendScore,
-    weight: WEIGHTS.trend,
+    weight: W('trend'),
     note: trendNote,
   });
 
@@ -189,7 +211,7 @@ export function decideAt(ind: Indicators, i: number, th: number = BUY_TH): Decis
     display: isFinite(pb) ? f2(pb) : '—',
     verdict: verdictOf(bbScore),
     score: bbScore,
-    weight: WEIGHTS.bb,
+    weight: W('bb'),
     note: bbNote,
   });
 
@@ -206,7 +228,7 @@ export function decideAt(ind: Indicators, i: number, th: number = BUY_TH): Decis
     display: isFinite(rc) ? `${rc >= 0 ? '+' : ''}${rc.toFixed(2)}%` : '—',
     verdict: verdictOf(rocScore),
     score: rocScore,
-    weight: WEIGHTS.roc,
+    weight: W('roc'),
     note: rocNote,
   });
 
@@ -228,6 +250,9 @@ export function decideAt(ind: Indicators, i: number, th: number = BUY_TH): Decis
     guard = `تقلب غير طبيعي (ATR ×${atrRatio.toFixed(1)}) — الانتظار أفضل الآن`;
   }
 
+  // سياق الهبوط: فرصة أم انهيار؟
+  const ctx = classifyMarket(ind, i, opts.btcDropPct);
+
   let action: Verdict = guard
     ? 'WAIT'
     : score >= th
@@ -241,6 +266,13 @@ export function decideAt(ind: Indicators, i: number, th: number = BUY_TH): Decis
     action = 'WAIT';
   }
   if (!guard && action === 'SELL' && trendUpOverall && score > -0.55) {
+    action = 'WAIT';
+  }
+
+  // حارس الهبوط: انهيار محتمل يحظر الشراء — لا التقاط للسكين الساقطة
+  const knife =
+    ctx.verdict === 'collapse' || (ctx.verdict === 'warning' && ctx.score <= -0.15);
+  if (!guard && action === 'BUY' && knife && score < 0.6) {
     action = 'WAIT';
   }
 
@@ -259,14 +291,21 @@ export function decideAt(ind: Indicators, i: number, th: number = BUY_TH): Decis
     agreeW /= wsum;
   }
 
-  const confidence = Math.round(30 + 65 * clamp(Math.abs(score) / 0.75, 0, 1));
+  let confidence = Math.round(30 + 65 * clamp(Math.abs(score) / 0.75, 0, 1));
+  if (action === 'BUY' && ctx.verdict === 'opportunity') {
+    confidence = Math.min(95, confidence + 6);
+  }
 
-  // الأسباب: أقوى العوامل المساهمة
+  // الأسباب: أقوى العوامل المساهمة + سياق الهبوط
   const reasons: string[] = [];
   if (guard) reasons.push(guard);
   const sorted = [...factors].sort((a, b) => Math.abs(b.score * b.weight) - Math.abs(a.score * a.weight));
   if (action === 'WAIT') {
-    reasons.push('لا يوجد اتفاق كافٍ بين المؤشرات على اتجاه واضح — الانتظار حتى تتضح الإشارة أفضل');
+    if (knife && score >= th * 0.8) {
+      reasons.push(`حارس الهبوط: ${ctx.label} — المجموع يرجّح الشراء لكن سياق الهبوط يمنعه حتى يستقر السعر`);
+    } else if (!guard) {
+      reasons.push('لا يوجد اتفاق كافٍ بين المؤشرات على اتجاه واضح — الانتظار حتى تتضح الإشارة أفضل');
+    }
     for (const f of sorted.slice(0, 2)) {
       if (Math.abs(f.score) < 0.1) reasons.push(`${f.label}: ${f.note}`);
     }
@@ -277,6 +316,11 @@ export function decideAt(ind: Indicators, i: number, th: number = BUY_TH): Decis
       }
     }
   }
+  if (action === 'BUY' && ctx.verdict === 'opportunity') {
+    reasons.push(`سياق الهبوط: ${ctx.label} — ${ctx.reasons[0] ?? 'الهبوط يجري داخل اتجاه صاعد سليم'}`);
+  } else if (action === 'WAIT' && knife) {
+    reasons.push(`سياق الهبوط: ${ctx.label} — ${ctx.reasons[0] ?? ''}`);
+  }
 
   // المستويات عند إصدار توصية فعلية (هدف ووقف متناظران بمقدار التقلب الحقيقي)
   let levels: Levels | null = null;
@@ -286,7 +330,21 @@ export function decideAt(ind: Indicators, i: number, th: number = BUY_TH): Decis
     levels = { entry: c, target: c - 1.5 * atrV, stop: c + 1.5 * atrV };
   }
 
-  return { action, score, confidence, agreement: agreeW, factors, reasons, guard, levels, atr: atrV };
+  const weightsUsed: 'base' | 'learned' = mult && Object.keys(mult).length > 0 ? 'learned' : 'base';
+
+  return {
+    action,
+    score,
+    confidence,
+    agreement: agreeW,
+    factors,
+    reasons,
+    guard,
+    levels,
+    atr: atrV,
+    ctx,
+    weightsUsed,
+  };
 }
 
 export function verdictAr(v: Verdict): string {
