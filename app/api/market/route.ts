@@ -19,7 +19,7 @@ export async function GET(request: Request) {
       const dec = decideAt(ind, i);
       const sum = marketSummary(candles);
       const mem = await MemoryStore.updateCoin(coin.symbol, candles, ind, dec, src);
-      const conf = Math.max(5, Math.min(98, Math.round(dec.confidence * mem.stats.trust)));
+      const conf = mem.learning.blocked ? 5 : Math.max(5, Math.min(98, Math.round(dec.confidence * mem.stats.trust)));
       out.push({
         symbol: coin.symbol,
         name: coin.name,
