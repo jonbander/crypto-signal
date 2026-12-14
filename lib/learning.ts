@@ -28,6 +28,7 @@ export interface JudgedLike {
   pnlPct?: number;
   factors?: FactorSnap;
   time?: number;
+  exitTime?: number;
 }
 
 export interface LearningProfile {
@@ -135,18 +136,20 @@ export function learnCoin(symbol: string, signals: JudgedLike[]): LearningProfil
 
 const cache = new Map<string, { profile: LearningProfile; ts: number }>();
 
-/** Active profile: chronological train/holdout validation is fail-closed. */
+/** Active profile: chronological train/holdout validation with label-overlap purge is fail-closed. */
 export function learningProfileFor(symbol: string, signals: JudgedLike[], force = false): LearningProfile {
   const hit = cache.get(symbol);
   if (!force && hit && Date.now() - hit.ts < CACHE_TTL) return hit.profile;
 
   const judged = signals.filter((s) => s.status !== 'open' && s.factors);
-  const fullyTimed = judged.length > 0 && judged.every((s) => Number.isFinite(s.time));
+  const fullyTimed = judged.length > 0 && judged.every((s) =>
+    typeof s.time === 'number' && Number.isFinite(s.time) && typeof s.exitTime === 'number' && Number.isFinite(s.exitTime),
+  );
   const now = Date.now();
   let profile: LearningProfile;
 
   if (fullyTimed) {
-    const report = validateLearningTemporally(symbol, judged as Array<JudgedLike & { time: number }>);
+    const report = validateLearningTemporally(symbol, judged as Array<JudgedLike & { time: number; exitTime: number }>);
     profile = {
       symbol,
       samples: judged.length,
@@ -168,7 +171,7 @@ export function learningProfileFor(symbol: string, signals: JudgedLike[], force 
       multipliers: null,
       reliability: attribute(judged).rel,
       updatedAt: now,
-      validationReason: 'تم رفض تفعيل الأوزان: الطوابع الزمنية اللازمة لفصل التدريب عن الاختبار غير متوفرة.',
+      validationReason: 'تم رفض تفعيل الأوزان: الطوابع الزمنية للإشارة ووقت حسمها غير متوفرة.',
     };
   }
 
