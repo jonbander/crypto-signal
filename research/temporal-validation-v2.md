@@ -7,9 +7,10 @@ The previous learning flow fitted factor multipliers and evaluated the candidate
 ## Changes in this branch
 
 - `lib/validation.ts`: deterministic chronological split (no shuffle), fit factor attribution on the older training segment, evaluate baseline/challenger on later holdout only.
+- Label-overlap purge: training records whose outcomes settle at or after the holdout boundary are removed to avoid leaking the future across signal-resolution horizons.
 - Candidate adoption is fail-closed: minimum training and holdout samples, required directional-accuracy margin, and no decline in holdout net-expectancy diagnostic.
 - Default round-trip cost assumption is 0.20 percentage points, configurable at function call; rejection reasons are Arabic and returned in the profile.
-- `lib/learning.ts`: active `learningProfileFor` now routes timestamped stored signals through temporal validation. It refuses adoption if timestamp coverage is incomplete. The old `learnCoin` remains explicitly an in-sample diagnostic, not the active gate.
+- `lib/learning.ts`: active `learningProfileFor` now routes timestamped, resolved stored signals through temporal validation. It refuses adoption if signal or settlement timestamp coverage is incomplete. The old `learnCoin` remains explicitly an in-sample diagnostic, not the active gate.
 - `app/api/engine/route.ts`: exposes `validationReason` per coin so abstention is explainable.
 - Unit tests and a GitHub Actions workflow cover typecheck, validation tests, and production build.
 
