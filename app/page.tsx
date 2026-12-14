@@ -34,7 +34,7 @@ function CoinCard({ coin, onOpen }: { coin: CoinRow; onOpen: (s: string) => void
       </div>
       <MiniSpark data={coin.spark} color={coinColor(coin.symbol)} />
       <div className="sig-chip">
-        <span className={`badge ${cls}`">
+        <span className={`badge ${cls}`}>
           {v === 'BUY' ? <IconBuy size={13} /> : v === 'SELL' ? <IconSell size={13} /> : <IconWait size={13} />}
           {v === 'BUY' ? 'شراء' : v === 'SELL' ? 'بيع' : 'انتظار'}
         </span>
