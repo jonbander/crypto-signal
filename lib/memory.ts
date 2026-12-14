@@ -131,20 +131,20 @@ function evaluateSignalFromCandles(sig: MemSignal, candles: Candle[]): MemSignal
     if (cd.t > horizonEnd) break;
     if (sig.action === 'BUY') {
       if (cd.h >= sig.target) {
-        updated = { ...sig, status: 'win', exitTime: cd.t, exitPrice: sig.target };
+        updated = { ...sig, status: 'win', exitTime: cd.t, exitPrice: sig.target, pnlPct: ((sig.target - sig.entry) / sig.entry) * 100 * (sig.action === 'BUY' ? 1 : -1) };
         return updated;
       }
       if (cd.l <= sig.stop) {
-        updated = { ...sig, status: 'loss', exitTime: cd.t, exitPrice: sig.stop };
+        updated = { ...sig, status: 'loss', exitTime: cd.t, exitPrice: sig.stop, pnlPct: ((sig.stop - sig.entry) / sig.entry) * 100 * (sig.action === 'BUY' ? 1 : -1) };
         return updated;
       }
     } else {
       if (cd.l <= sig.target) {
-        updated = { ...sig, status: 'win', exitTime: cd.t, exitPrice: sig.target };
+        updated = { ...sig, status: 'win', exitTime: cd.t, exitPrice: sig.target, pnlPct: ((sig.target - sig.entry) / sig.entry) * 100 * (sig.action === 'BUY' ? 1 : -1) };
         return updated;
       }
       if (cd.h >= sig.stop) {
-        updated = { ...sig, status: 'loss', exitTime: cd.t, exitPrice: sig.stop };
+        updated = { ...sig, status: 'loss', exitTime: cd.t, exitPrice: sig.stop, pnlPct: ((sig.stop - sig.entry) / sig.entry) * 100 * (sig.action === 'BUY' ? 1 : -1) };
         return updated;
       }
     }
