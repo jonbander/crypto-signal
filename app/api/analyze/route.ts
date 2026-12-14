@@ -35,7 +35,7 @@ export async function GET(request: Request) {
     // 2) تحديث الذاكرة وتطبيق درجة الثقة المتراكمة
     const mem = await MemoryStore.updateCoin(symbol, candles, ind, dec, source);
     const trust = mem.stats.trust;
-    const confidence = Math.max(5, Math.min(98, Math.round(dec.confidence * trust)));
+    const confidence = mem.learning.blocked ? 5 : Math.max(5, Math.min(98, Math.round(dec.confidence * trust)));
 
     // 3) شموع الرسم البياني حسب الإطار المختار
     const chart = await getKlines(symbol, tfSafe, 120);
