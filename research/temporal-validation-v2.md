@@ -2,32 +2,27 @@
 
 ## Why this branch exists
 
-The previous `learnCoin` flow derives factor multipliers and compares them against baseline accuracy on the same resolved signal set. That comparison is in-sample and is not evidence of out-of-sample improvement.
+The previous learning flow fitted factor multipliers and evaluated the candidate on the same resolved signal set. That was an in-sample comparison and did not establish generalization.
 
-## New validation helper
+## Changes in this branch
 
-`lib/validation.ts` adds:
+- `lib/validation.ts`: deterministic chronological split (no shuffle), fit factor attribution on the older training segment, evaluate baseline/challenger on later holdout only.
+- Candidate adoption is fail-closed: minimum training and holdout samples, required directional-accuracy margin, and no decline in holdout net-expectancy diagnostic.
+- Default round-trip cost assumption is 0.20 percentage points, configurable at function call; rejection reasons are Arabic and returned in the profile.
+- `lib/learning.ts`: active `learningProfileFor` now routes timestamped stored signals through temporal validation. It refuses adoption if timestamp coverage is incomplete. The old `learnCoin` remains explicitly an in-sample diagnostic, not the active gate.
+- `app/api/engine/route.ts`: exposes `validationReason` per coin so abstention is explainable.
+- Unit tests and a GitHub Actions workflow cover typecheck, validation tests, and production build.
 
-- deterministic chronological split (no shuffling), with the later segment reserved as holdout;
-- factor attribution and multiplier fitting only on the earlier training segment;
-- comparison of baseline and candidate directional accuracy only on the holdout;
-- a transparent round-trip cost parameter (default 0.20 percentage points) in the net-expectancy diagnostic;
-- hard refusal to adopt when train or holdout evidence is too small, or when accuracy margin / net expectancy gates fail;
-- explicit Arabic rejection reasons.
+## Interpretation limits
 
-`tests/learning-validation.test.ts` checks chronological ordering, invalid split ratios, small-data abstention, and deterministic report behavior. CI is configured to run typecheck, these tests, and the production build.
+- 0.20% is a placeholder cost assumption, not calibrated actual venue fees or slippage. Net expectancy is only a directional diagnostic on recorded signal outcomes.
+- This does not yet replay the entire engine, order lifecycle, same-candle stop/target conflicts, or position sizing. It is not a full profitability backtest.
+- A holdout adoption decision is not a guarantee of profit or stable future performance. Use a fresh untouched future window for claims.
+- If the holdout is too small or performance does not clear gates, weights remain inactive; that is a safe rejection, not evidence that the baseline is expert.
+- No live exchange orders and no changes to `main` are included.
 
-## Important interpretation limits
+## Evidence required before any claim of improvement
 
-- The 0.20% round-trip cost is a configurable assumption, not measured venue fees/slippage. Replace it with actual execution cost calibration before interpreting results.
-- This helper validates factor-score direction on recorded signal outcomes; it does not replay the full engine and order lifecycle. It is not a profitability backtest.
-- Existing `learnCoin` production profile is not replaced by this helper in this commit. This branch is a contained research implementation; live profile integration should only follow passing CI and a further review of the evaluation definition.
-- No adoption on a holdout does not prove the baseline is good; it means the evidence is insufficient to support a challenger.
-- No live exchange orders or main-branch changes are included.
-
-## Acceptance gates
-
-1. CI typecheck and unit tests pass.
-2. Build succeeds.
-3. A later integration commit connects the helper to profile generation only after these checks and the evaluation metric are independently reviewed.
-4. Any claimed performance improvement requires a fresh untouched future window, sample counts, costs, and a comparison against baseline.
+1. CI typecheck, unit tests, and production build all pass.
+2. Test report records train/holdout counts, split timestamp, baseline/challenger metrics, and cost assumption.
+3. Further full-engine walk-forward replay with fees, slippage, and trade lifecycle constraints before any profitability statement.
