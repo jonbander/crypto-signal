@@ -48,6 +48,7 @@ test('does not transfer loss patterns across symbols or opposite actions', () =>
 });
 
 test('sanitizes malformed memory records', () => {
-  const clean = sanitizeMemory({ records: [{ signalId: 'x', action: 'BUY', status: 'oops' }, loss('valid')] });
+  const valid = { ...loss('valid'), signalId: 'valid' };
+  const clean = sanitizeMemory({ records: [{ signalId: 'x', action: 'BUY', status: 'oops' }, valid] });
   assert.equal(clean.records.length, 1);
 });
