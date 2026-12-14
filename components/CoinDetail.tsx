@@ -6,6 +6,7 @@ import { IconBack, IconBuy, IconSell, IconWait } from './icons';
 import {
   type AnalyzeData,
   type Verdict,
+  dropClass,
   fmtPct,
   fmtPrice,
   fmtTime,
@@ -218,6 +219,24 @@ export default function CoinDetail({
 
             <DecisionCard d={data.decision} coin={data.coin} trust={data.memory.stats.trust} />
 
+            {data.context && data.context.verdict !== 'none' && (
+              <div className={`ctx-box ${dropClass(data.context.verdict)}`}>
+                <h3>سياق الهبوط: {data.context.label}</h3>
+                <p>
+                  قراءة النموذج لحركة السعر الأخيرة — عمق الهبوط{' '}
+                  <span className="num">{data.context.features?.dropAtr ?? '—'}×ATR</span> ودرجة السياق{' '}
+                  <span className="num">{data.context.score}</span> (من -1 انهيار إلى +1 فرصة صحية).
+                </p>
+                {data.context.reasons.length > 0 && (
+                  <ul>
+                    {data.context.reasons.map((r, i) => (
+                      <li key={i}>{r}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
             {data.decision.guard && (
               <div className="how" style={{ borderColor: 'rgba(246,70,93,0.35)' }}>
                 <h3 style={{ color: 'var(--red)' }}>حارس التقلب</h3>
@@ -226,7 +245,14 @@ export default function CoinDetail({
             )}
 
             <div className="section-title">
-              المؤشرات الفنية <span className="hint">إطار 15 دقيقة — أساس القرار</span>
+              المؤشرات الفنية
+              <span className="hint">
+                {data.decision.weightsUsed === 'learned' ? (
+                  <span className="learn-chip">أوزان متعلمة نشطة</span>
+                ) : (
+                  'إطار 15 دقيقة — أساس القرار'
+                )}
+              </span>
             </div>
             {data.decision.factors.map((f) => (
               <div className="factor" key={f.key}>
@@ -269,6 +295,35 @@ export default function CoinDetail({
                 <div className="t">قيد المتابعة</div>
               </div>
             </div>
+
+            {data.learning && data.learning.samples > 0 && (
+              <div className="acc-row" style={{ marginBottom: 10 }}>
+                <span>
+                  التدريب الذاتي: عينة <span className="num">{data.learning.samples}</span> إشارة
+                  {data.learning.accBase !== null && (
+                    <>
+                      {' '}· دقة الأساس <span className="num">{data.learning.accBase}%</span>
+                      {data.learning.accLearned !== null && (
+                        <>
+                          {' '}→ المتعلمة <span className="num">{data.learning.accLearned}%</span>
+                        </>
+                      )}
+                    </>
+                  )}
+                  {' '}
+                  {data.learning.adopted ? '— الأوزان المتعلمة نشطة' : '— لم يبلغ التفوق بعد'}
+                </span>
+              </div>
+            )}
+
+            {data.memory.drop && (data.memory.drop.oppTotal + data.memory.drop.collTotal > 0) && (
+              <div className="acc-row" style={{ marginBottom: 10 }}>
+                <span>
+                  دقة قراءة الهبوط هنا: فرصة <span className="num">{data.memory.drop.oppOk}/{data.memory.drop.oppTotal}</span>{' '}
+                  · انهيار <span className="num">{data.memory.drop.collOk}/{data.memory.drop.collTotal}</span>
+                </span>
+              </div>
+            )}
 
             {data.memory.recentSignals.length > 0 && (
               <div className="mem-coin">
