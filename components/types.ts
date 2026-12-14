@@ -16,6 +16,7 @@ export interface CoinRow {
   trust: number;
   accuracy: number | null;
   signals: number;
+  learning?: { blocked: boolean; evidenceCount: number; similarLosses: number; adverseRate: number; reason: string | null };
 }
 
 export interface FactorView {
