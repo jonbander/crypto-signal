@@ -129,7 +129,7 @@ body {
   max-width: 430px;
   width: 100%;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   background: rgba(11, 14, 17, 0.92);
   backdrop-filter: blur(12px);
   border-top: 1px solid var(--line);
@@ -576,3 +576,142 @@ body {
   padding: 12px;
   margin-bottom: 4px;
 }
+
+/* ---------- التداول الورقي ---------- */
+.prog {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--panel3);
+  overflow: hidden;
+  margin: 6px 0 2px;
+}
+.prog-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.4s ease;
+}
+.btn-amber {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: var(--amber);
+  color: #111111;
+  border: none;
+  border-radius: 12px;
+  padding: 13px 18px;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: opacity 0.15s;
+}
+.btn-amber:active { opacity: 0.8; }
+.btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 9px 12px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s;
+}
+.btn-ghost:active { border-color: var(--muted); }
+.btn-danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--red-soft);
+  color: var(--red);
+  border: 1px solid rgba(246, 70, 93, 0.35);
+  border-radius: 10px;
+  padding: 9px 12px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.goal-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 12px;
+  margin-bottom: 14px;
+}
+.goal-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+.goal-note {
+  margin-top: 10px;
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.7;
+}
+.trades-list {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 4px 10px;
+  margin-bottom: 14px;
+}
+.trade-row {
+  display: grid;
+  grid-template-columns: 42px 1fr 52px 62px 70px 46px;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
+}
+.trade-row:last-child { border-bottom: none; }
+.t-res {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  text-align: center;
+  white-space: nowrap;
+}
+.t-res.win { background: var(--green-soft); color: var(--green); }
+.t-res.loss { background: var(--red-soft); color: var(--red); }
+.t-name { font-weight: 600; }
+.t-net,
+.t-pnl { font-weight: 700; text-align: end; }
+.t-when { color: var(--muted2); font-size: 9.5px; text-align: end; }
+.tools-row {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.ev-note {
+  background: var(--blue-soft);
+  border: 1px solid rgba(50, 115, 246, 0.35);
+  color: #9db9ff;
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  margin-bottom: 12px;
+  line-height: 1.7;
+}
+.ev-list {
+  list-style: none;
+  margin-top: 6px;
+  font-weight: 500;
+  font-size: 10.5px;
+}
+.ev-list li { padding: 2px 0; }
+.ev-list li::before { content: '← '; color: var(--muted2); }
