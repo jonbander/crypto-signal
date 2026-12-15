@@ -10,8 +10,8 @@ import { MemoryStore } from '@/lib/memory';
 export async function GET(request: Request) {
   void new URL(request.url).searchParams; // ضمان الديناميكية
   try {
-    // شموع بيتكوين كمرجع لعدوى السوق (يأتي من الذاكرة المؤقتة للبيانات الحية)
-    const btcCandles = (await getKlines('BTCUSDT', '15m', 500)).candles;
+    // شموع بيتكوين كمرجع لعدوى السوق — قيم حقيقية فقط، والانقطاع يرمي خطأ صريحاً
+    const btcCandles = await getKlines('BTCUSDT', '15m', 500);
     const n = btcCandles.length;
     const btcDropNow =
       n > 6 && btcCandles[n - 7].c > 0
@@ -19,10 +19,8 @@ export async function GET(request: Request) {
         : undefined;
 
     const out = [] as unknown[];
-    let source: 'live' | 'sim' = 'live';
     for (const coin of COINS) {
-      const { candles, source: src } = await getKlines(coin.symbol, '15m', 500);
-      if (src === 'sim') source = 'sim';
+      const candles = await getKlines(coin.symbol, '15m', 500);
       const ind = computeAll(candles);
       const i = candles.length - 1;
       // الأوزان المتعلمة لهذه العملة (إن اعتمدتها حلقة التدريب الذاتي)
@@ -57,8 +55,15 @@ export async function GET(request: Request) {
             : null,
       });
     }
-    return NextResponse.json({ coins: out, source, updatedAt: Date.now() });
-  } catch (e) {
-    return NextResponse.json({ error: String(e) }, { status: 500 });
+    return NextResponse.json({ coins: out, updatedAt: Date.now() });
+  } catch {
+    // لا بيانات افتراضية: عند انقطاع Binance يُعاد خطأ صريح وتعرض الواجهة حالة الانقطاع
+    return NextResponse.json(
+      {
+        error: 'تعذر الاتصال ببيانات Binance الحقيقية — النموذج لا يقبل قيماً افتراضية، وستعاد المحاولة تلقائياً',
+        offline: true,
+      },
+      { status: 503 }
+    );
   }
 }

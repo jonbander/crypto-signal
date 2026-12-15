@@ -2,13 +2,14 @@ import { NextResponse } from 'next/server';
 import { MemoryStore } from '@/lib/memory';
 import { coinNameAr, coinDecimals } from '@/lib/coins';
 
-/** شاشة الذاكرة المتراكمة: إحصاءات النموذج وسجل إشاراته */
+/** شاشة الذاكرة المتراكمة: إحصاءات النموذج وسجل إشاراته + بطاقة ارتباط الذاكرة بالنموذج */
 export async function GET(request: Request) {
   void new URL(request.url).searchParams; // ضمان الديناميكية
   try {
     const global = await MemoryStore.globalStats();
     const recent = await MemoryStore.allRecentSignals(20);
     return NextResponse.json({
+      model: MemoryStore.modelMeta(),
       global: {
         wins: global.wins,
         losses: global.losses,

@@ -26,15 +26,15 @@ export async function GET(request: Request) {
     }
     const tfSafe = (TIMEFRAMES as readonly string[]).includes(tf) ? tf : '15m';
 
-    // 1) بيانات مراقبة النموذج (15 دقيقة دائماً)
-    const { candles, source } = await getKlines(symbol, '15m', 500);
+    // 1) بيانات مراقبة النموذج (15 دقيقة دائماً) — قيم حقيقية فقط
+    const candles = await getKlines(symbol, '15m', 500);
     const ind = computeAll(candles);
     const i = candles.length - 1;
 
     // عدوى بيتكوين لمصنف الهبوط + الأوزان المتعلمة لهذه العملة
     let btcDropPct: number | undefined;
     if (symbol !== 'BTCUSDT') {
-      const btcCandles = (await getKlines('BTCUSDT', '15m', 500)).candles;
+      const btcCandles = await getKlines('BTCUSDT', '15m', 500);
       const n = btcCandles.length;
       if (n > 6 && btcCandles[n - 7].c > 0) {
         btcDropPct = ((btcCandles[n - 1].c - btcCandles[n - 7].c) / btcCandles[n - 7].c) * 100;
@@ -67,7 +67,6 @@ export async function GET(request: Request) {
       price: sum.price,
       change24h: sum.change24h,
       vol24h: sum.vol24h,
-      source,
       updatedAt: Date.now(),
       monitor: {
         interval: '15m',
@@ -78,7 +77,7 @@ export async function GET(request: Request) {
       chart: {
         tf: tfSafe,
         tfAr: TF_AR[tfSafe],
-        candles: chart.candles.slice(-90),
+        candles: chart.slice(-90),
       },
       decision: {
         action: dec.action,
@@ -149,7 +148,19 @@ export async function GET(request: Request) {
       },
     });
   } catch (e) {
-    return NextResponse.json({ error: String(e) }, { status: 500 });
+    const msg = e instanceof Error ? e.message : String(e);
+    // انقطاع Binance: خطأ صريح بلا أي بيانات افتراضية بديلة
+    if (msg.startsWith('BINANCE_UNAVAILABLE')) {
+      return NextResponse.json(
+        {
+          error:
+            'تعذر الاتصال ببيانات Binance الحقيقية — النموذج لا يقبل قيماً افتراضية، وستعاد المحاولة تلقائياً',
+          offline: true,
+        },
+        { status: 503 }
+      );
+    }
+    return NextResponse.json({ error: msg }, { status: 500 });
   }
 }
 

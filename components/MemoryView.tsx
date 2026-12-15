@@ -53,6 +53,25 @@ export default function MemoryView({ onOpenCoin }: { onOpenCoin?: (s: string) =>
         </p>
       </div>
 
+      {data.model && (
+        <div className="how" style={{ marginTop: 8 }}>
+          <p style={{ marginBottom: 6 }}>
+            <b>ارتباط الذاكرة بالنموذج:</b> {data.model.engine} — {data.model.factors}. عتبة
+            التوصية <span className="num">{data.model.threshold}</span> · أفق التقييم{' '}
+            <span className="num">{data.model.horizonBars}</span> شموع ×{' '}
+            <span className="num">{data.model.horizonInterval}</span> · تهدئة{' '}
+            <span className="num">{data.model.cooldownMinutes}</span> دقيقة · حد{' '}
+            <span className="num">{data.model.maxSignalsPerCoin}</span> إشارة لكل عملة.
+          </p>
+          <p style={{ fontSize: 11, color: 'var(--muted2)', lineHeight: 1.8 }}>
+            {data.model.dataSource}. النموذج المدقق المرتبط: {data.model.validatedModel} (
+            <span className="num">{data.model.validationDoc}</span>). الذاكرة تُحفظ تلقائياً على
+            GitHub في <span className="num">data/memory.json</span> مع سجل مقروء في{' '}
+            <span className="num">data/MEMORY.md</span> — وسجل التثبيتات هو تاريخها الكامل.
+          </p>
+        </div>
+      )}
+
       <div className="stat-grid">
         <div className="stat">
           <div className="v num">{g.total}</div>
