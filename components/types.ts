@@ -244,3 +244,46 @@ export function dropLabelAr(v: string): string {
           ? 'احتمال انهيار'
           : 'لا يوجد هبوط ملحوظ';
 }
+
+// ---- النموذج المدقق (بوابة الزخم · 4 ساعات) ----
+
+export interface StrategyCoinView {
+  symbol: string;
+  nameAr: string;
+  decimals: number;
+  price: number;
+  side: 'LONG' | 'SHORT' | 'FLAT';
+  sinceT: number | null;
+  barsHeld: number;
+  newSignal: boolean;
+  emaFast: number;
+  emaSlow: number;
+  gapPct: number;
+  atrPct: number;
+  atrMedianPct: number;
+  volActive: boolean;
+  lastBarT: number;
+  note: string;
+  ready: boolean;
+  error?: string | null;
+}
+
+export interface StrategyData {
+  updatedAt: number;
+  source: 'live' | 'stale' | 'none';
+  validation: {
+    model: string;
+    oosWindow: string;
+    trades: number;
+    profitFactor: number;
+    expectancyPct: number;
+    winRatePct: number;
+    pfAtCost30: number;
+    pfAtCost50: number;
+    marketBasketPct: number;
+    researchWindow: string;
+    quartersPositive: string;
+    notes: string[];
+  };
+  coins: StrategyCoinView[];
+}
