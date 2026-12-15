@@ -10,6 +10,9 @@ async function main() {
   await MemoryStore.ready();
 
   const btc = await getKlines('BTCUSDT', '15m', 500);
+  if (btc.source !== 'live') {
+    throw new Error('LIVE_DATA_REQUIRED: BTCUSDT data source was sim; memory was not updated');
+  }
   const btcN = btc.candles.length;
   const btcDropPct =
     btcN > 6 && btc.candles[btcN - 7].c > 0
@@ -18,7 +21,11 @@ async function main() {
 
   const actions: Record<string, number> = {};
   for (const coin of COINS) {
-    const { candles } = coin.symbol === 'BTCUSDT' ? btc : await getKlines(coin.symbol, '15m', 500);
+    const market = coin.symbol === 'BTCUSDT' ? btc : await getKlines(coin.symbol, '15m', 500);
+    if (market.source !== 'live') {
+      throw new Error(`LIVE_DATA_REQUIRED: ${coin.symbol} data source was ${market.source}; memory was not updated`);
+    }
+    const { candles } = market;
     if (candles.length < 80) throw new Error(`${coin.symbol}: insufficient candles (${candles.length})`);
     const indicators = computeAll(candles);
     const signals = await MemoryStore.rawSignals(coin.symbol);
