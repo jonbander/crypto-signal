@@ -27,6 +27,9 @@ import {
 import { type StrategyData, type StrategyCoinView, fmtPrice, fmtTime } from './types';
 import { IconBuy, IconSell, IconRefresh } from './icons';
 
+// مفتاح تجاهل حساب السيرفر التلقائي — يحفظ startAt للحساب المتجاهَل
+const SERVER_IGNORE_KEY = 'signal-paper-server-ignored';
+
 // ---------- عناصر مساعدة ----------
 
 function Progress({ pct, color }: { pct: number; color: string }) {
@@ -155,6 +158,8 @@ export default function PaperTradingView() {
   const fileRef = useRef<HTMLInputElement>(null);
   const paperRef = useRef<PaperState | null>(null);
   const aliveRef = useRef(true);
+  const [server, setServer] = useState<{ state: PaperState; fetchedAt: number } | null>(null);
+  const serverIgnoredRef = useRef<string | null>(null);
 
   const sync = useCallback(async (p: PaperState) => {
     try {
@@ -192,6 +197,23 @@ export default function PaperTradingView() {
     setPaper(loaded);
     paperRef.current = loaded;
     if (loaded) void sync(loaded);
+    try {
+      serverIgnoredRef.current = window.localStorage.getItem(SERVER_IGNORE_KEY);
+    } catch {
+      serverIgnoredRef.current = null;
+    }
+    // حالة السيرفر التلقائي — العامل على GitHub Actions يجمع البيانات حتى مع إغلاق التطبيق
+    void (async () => {
+      try {
+        const r = await fetch('/api/paper', { cache: 'no-store' });
+        const j = (await r.json()) as { state: PaperState | null; fetchedAt?: number };
+        if (aliveRef.current && j && j.state) {
+          setServer({ state: j.state, fetchedAt: j.fetchedAt ?? Date.now() });
+        }
+      } catch {
+        // السيرفر اختياري — تعمل الواجهة بحساب الجهاز عند تعذّر الوصول
+      }
+    })();
     const t = setInterval(() => {
       if (document.visibilityState === 'visible' && paperRef.current) {
         void sync(paperRef.current);
@@ -265,6 +287,31 @@ export default function PaperTradingView() {
     }
   };
 
+  const serverShown = server !== null && serverIgnoredRef.current !== String(server.state.startAt);
+
+  const adoptServer = () => {
+    if (!server) return;
+    const s = { ...server.state };
+    savePaper(s);
+    setPaper(s);
+    paperRef.current = s;
+    setServer(null);
+    setNote('عُتمد حساب السيرفر التلقائي — التجميع مستمر 24/7 حتى مع إغلاق التطبيق');
+    void sync(s);
+  };
+
+  const ignoreServer = () => {
+    if (!server) return;
+    const key = String(server.state.startAt);
+    try {
+      window.localStorage.setItem(SERVER_IGNORE_KEY, key);
+    } catch {
+      // تجاهل
+    }
+    serverIgnoredRef.current = key;
+    setServer(null);
+  };
+
   if (!paper) {
     return (
       <div>
@@ -289,6 +336,29 @@ export default function PaperTradingView() {
           </p>
         </div>
         {error && <div className="empty">{error}</div>}
+        {serverShown && server && (
+          <div className="how" style={{ marginTop: 8 }}>
+            <p style={{ marginBottom: 8 }}>
+              يوجد حساب ورقي تلقائي يعمل على السيرفر بلا توقف حتى مع إغلاق التطبيق — بدأ{' '}
+              <span className="num">
+                {new Date(server.state.startAt).toLocaleDateString('en-GB')}
+              </span>{' '}
+              وله <span className="num">{server.state.trades.length}</span> صفقة مغلقة ورصيد{' '}
+              <span className="num">${server.state.balance.toFixed(2)}</span>. اعتمده ليصبح حساب
+              هذا الجهاز ويتصل بسجل التجميع المستمر على GitHub.
+            </p>
+            <button className="btn-amber" style={{ width: '100%' }} onClick={adoptServer}>
+              اعتماد حساب السيرفر التلقائي
+            </button>
+            <button
+              className="btn-ghost"
+              style={{ width: '100%', marginTop: 6 }}
+              onClick={ignoreServer}
+            >
+              تجاهل — حساب جديد على هذا الجهاز
+            </button>
+          </div>
+        )}
         <button className="btn-amber" style={{ width: '100%', marginTop: 4 }} onClick={start}>
           بدء التداول الورقي الآن
         </button>
@@ -332,6 +402,22 @@ export default function PaperTradingView() {
       </div>
 
       {error && <div className="empty">{error}</div>}
+      {serverShown && server && (
+        <div className="ev-note">
+          يوجد حساب ورقي تلقائي على السيرفر يعمل 24/7 بلا تدخل — بدأ{' '}
+          <span className="num">{new Date(server.state.startAt).toLocaleDateString('en-GB')}</span>{' '}
+          · <span className="num">{server.state.trades.length}</span> صفقة مغلقة · رصيد{' '}
+          <span className="num">${server.state.balance.toFixed(2)}</span>
+          <div className="tools-row" style={{ marginTop: 8 }}>
+            <button className="btn-amber" onClick={adoptServer}>
+              اعتماد حساب السيرفر
+            </button>
+            <button className="btn-ghost" onClick={ignoreServer}>
+              تجاهل
+            </button>
+          </div>
+        </div>
+      )}
       {note && (
         <div className="ev-note">
           {note}
