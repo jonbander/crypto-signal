@@ -160,9 +160,9 @@ export default function CoinDetail({
             {symbol.replace('USDT', '')}/USDT · مراقبة <span className="num">{data?.monitor.candlesSeen ?? 0}</span> شمعة
           </div>
         </div>
-        <div className={`live-dot ${data?.source === 'sim' ? 'sim' : ''}`}>
+        <div className={`live-dot ${error ? 'sim' : ''}`}>
           <span className="dot" />
-          {data?.source === 'sim' ? 'محاكاة' : 'بيانات حية'}
+          {error ? 'انقطاع الاتصال' : 'بيانات حية'}
         </div>
       </div>
 
