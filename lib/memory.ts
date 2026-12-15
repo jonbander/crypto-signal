@@ -4,8 +4,15 @@ import type { Candle, Indicators } from './indicators';
 import { computeAll } from './indicators';
 import { decideAt, BUY_TH, type Decision, type Verdict } from './engine';
 import type { FactorSnap } from './learning';
+import {
+  BASE_WEIGHTS,
+  MAX_DRIFT,
+  MIN_LEARN_SAMPLES,
+  ADOPT_MARGIN,
+} from './learning';
+import { STRATEGY_VALIDATION } from './strategy';
 import { getKlines } from './binance';
-import { COINS } from './coins';
+import { COINS, coinDecimals } from './coins';
 
 /**
  * الذاكرة المتراكمة للنموذج:
@@ -58,7 +65,26 @@ export interface CoinMemory {
 export interface MemoryFile {
   version: 1;
   updatedAt: number;
+  /** بطاقة ارتباط الذاكرة بالنموذج — تُكتب داخل الملف ليصبح مرجعاً موثقاً */
+  model?: MemoryModelMeta;
   coins: Record<string, CoinMemory>;
+}
+
+/** بطاقة الارتباط بالنموذج: تُحفظ داخل memory.json نفسه وتُعرض في الواجهة والسجل المقروء */
+export interface MemoryModelMeta {
+  engine: string;
+  factors: string;
+  threshold: number;
+  horizonBars: number;
+  horizonInterval: string;
+  cooldownMinutes: number;
+  maxSignalsPerCoin: number;
+  weightsBase: string;
+  learning: string;
+  dropClassifier: string;
+  validatedModel: string;
+  validationDoc: string;
+  dataSource: string;
 }
 
 export interface DropStats {
@@ -76,6 +102,32 @@ const MONITOR_INTERVAL = '15m';
 const KLINE_LIMIT = 500;
 const INTERVAL_MS_15 = 900_000; // 15 دقيقة
 const COOLDOWN_MS = 3 * INTERVAL_MS_15; // تهدئة بين الإشارات (45 دقيقة)
+
+/**
+ * بطاقة ارتباط الذاكرة بالنموذج — مشتقة من ثوابت المحرك نفسه لا من قيم منقولة يدوياً،
+ * فأي تعديل مستقبلي على المحرك ينعكس هنا تلقائياً ويُحفظ داخل memory.json وMEMORY.md.
+ */
+const MODEL_META: MemoryModelMeta = {
+  engine: 'محرك التوصيات — ستة مؤشرات موزونة (decideAt)',
+  factors: 'RSI · MACD · EMA9/EMA21 · متوسط 50 · بولينجر · زخم 10 شموع',
+  threshold: BUY_TH,
+  horizonBars: HORIZON,
+  horizonInterval: MONITOR_INTERVAL,
+  cooldownMinutes: COOLDOWN_MS / 60_000,
+  maxSignalsPerCoin: MAX_SIGNALS_PER_COIN,
+  weightsBase:
+    Object.entries(BASE_WEIGHTS)
+      .map(([k, w]) => `${k} ${w}`)
+      .join(' · ') +
+    ` — مع أوزان متعلمة لكل عملة بحد أقصى ±${Math.round(MAX_DRIFT * 100)}% عن الأساس`,
+  learning: `حلقة تدريب ذاتي: لا تعديل للأوزان قبل ${MIN_LEARN_SAMPLES} إشارة محسومة، والاعتماد يتطلب تفوقاً ${(ADOPT_MARGIN * 100).toFixed(0)} نقطة مئوية على الأساس`,
+  dropClassifier:
+    'مصنف سياق الهبوط (فرصة صحية / تصحيح / تشوش / انهيار) — دقته تُقاس من النتائج الفعلية عبر dropOk',
+  validatedModel: STRATEGY_VALIDATION.model,
+  validationDoc: 'docs/validation-2026-12.md',
+  dataSource:
+    'شموع 15 دقيقة مغلقة من Binance — قيم حقيقية فقط: لا شموع افتراضية ولا محاكاة، وأي انقطاع اتصال يوقف التحديث برمأ صريح (BINANCE_UNAVAILABLE)',
+};
 
 let data: MemoryFile | undefined;
 let bootstrapping: Promise<void> | null = null;
@@ -98,7 +150,9 @@ async function persist(force = false) {
   }
   lastSave = now;
   await fs.mkdir(DATA_DIR, { recursive: true });
-  await fs.writeFile(FILE, JSON.stringify(data), 'utf8');
+  // ضمان وجود بطاقة ارتباط النموذج داخل الملف المحفوظ دوماً
+  const out: MemoryFile = data.model ? data : { ...data, model: MODEL_META };
+  await fs.writeFile(FILE, JSON.stringify(out), 'utf8');
 }
 
 const r2 = (x: number) => Number(x.toFixed(2));
@@ -286,14 +340,14 @@ export class MemoryStore {
             const raw = await fs.readFile(FILE, 'utf8');
             const parsed = JSON.parse(raw) as MemoryFile;
             if (parsed && parsed.version === 1 && parsed.coins) {
-              data = parsed;
+              data = { ...parsed, model: parsed.model ?? MODEL_META };
               loaded = true;
             }
           } catch {
             loaded = false;
           }
           if (!loaded) {
-            data = { version: 1, updatedAt: Date.now(), coins: {} };
+            data = { version: 1, updatedAt: Date.now(), coins: {}, model: MODEL_META };
             await this.backfillAll();
             await persist(true);
           }
@@ -309,21 +363,21 @@ export class MemoryStore {
 
   /** إعادة بناء الذاكرة من التاريخ (تشغيل أولي أو تصفير) */
   static async backfillAll() {
-    if (!data) data = { version: 1, updatedAt: Date.now(), coins: {} };
-    // شموع بيتكوين كمرجع لعدوى السوق في مصنف الهبوط
+    if (!data) data = { version: 1, updatedAt: Date.now(), coins: {}, model: MODEL_META };
+    // شموع بيتكوين كمرجع لعدوى السوق في مصنف الهبوط (قيم حقيقية فقط)
     let btcMap: Map<number, number> | undefined;
     try {
       const btc = await getKlines('BTCUSDT', MONITOR_INTERVAL, KLINE_LIMIT);
-      btcMap = new Map(btc.candles.map((c) => [c.t, c.c]));
+      btcMap = new Map(btc.map((c) => [c.t, c.c]));
     } catch {
       btcMap = undefined;
     }
     for (const coin of COINS) {
       try {
-        const { candles } = await getKlines(coin.symbol, MONITOR_INTERVAL, KLINE_LIMIT);
+        const candles = await getKlines(coin.symbol, MONITOR_INTERVAL, KLINE_LIMIT);
         this.backfillCoin(coin.symbol, candles, coin.symbol === 'BTCUSDT' ? undefined : btcMap);
       } catch {
-        // تجاهل العملة عند فشل الجلب
+        // عملة بلا اتصال تُتجاوز — لا بديل افتراضي، الذاكرة لا تلمس إلا قيماً حقيقية
       }
     }
     data.updatedAt = Date.now();
@@ -499,6 +553,111 @@ export class MemoryStore {
       if (mem) all.push(...mem.signals.slice(-count));
     }
     return all.sort((a, b) => b.time - a.time).slice(0, count);
+  }
+
+  /** بطاقة ارتباط الذاكرة بالنموذج (للواجهة والتوثيق) */
+  static modelMeta(): MemoryModelMeta {
+    return MODEL_META;
+  }
+
+  /**
+   * السجل المقروء للذاكرة (data/MEMORY.md) — يُولَّد في كل دورة تجميع ويُثبَّت على GitHub
+   * بجانب الذاكرة الخام: ملف واضح يوثق ارتباطه بالنموذج وإحصاءاته الحية من قيم حقيقية.
+   */
+  static async memoryMarkdown(): Promise<string> {
+    const g = await this.globalStats();
+    const recent = await this.allRecentSignals(15);
+    const M = MODEL_META;
+    const pct = (x: number | null) => (x === null ? '—' : `${(x * 100).toFixed(1)}%`);
+    const n2 = (x: number | null | undefined, d = 2) =>
+      x === undefined || x === null || !isFinite(x) ? '—' : x.toFixed(d);
+    const statusAr: Record<string, string> = {
+      win: 'صحيحة',
+      loss: 'خاطئة',
+      open: 'قيد المتابعة',
+      neutral: 'محايدة',
+    };
+    const L: string[] = [];
+    L.push('# ذاكرة النموذج المتراكمة — crypto-signal');
+    L.push('');
+    L.push(
+      '> هذا الملف هو الوجهة المقروءة للذاكرة الخام `data/memory.json`. يُولَّد تلقائياً في كل',
+      '> دورة تجميع (كل 15 دقيقة) بواسطة `.github/workflows/collect-memory.yml` ويُثبَّت في',
+      '> المستودع — فسجل التثبيتات (Commits) هو التاريخ الكامل لحياة الذاكرة.'
+    );
+    L.push('');
+    L.push(`آخر تحديث: \`${new Date().toISOString()}\` (UTC)`);
+    L.push('');
+    L.push('## ارتباط الذاكرة بالنموذج');
+    L.push('');
+    L.push('هذه الذاكرة تخص محرك التوصيات نفسه، وهي مرتبطة بالنموذج المدقق المستقل للمشروع:');
+    L.push('');
+    L.push('| البند | القيمة |');
+    L.push('| --- | --- |');
+    L.push(`| المحرك | ${M.engine} |`);
+    L.push(`| المؤشرات الست | ${M.factors} |`);
+    L.push(`| عتبة التوصية | ${M.threshold} |`);
+    L.push(`| أفق تقييم الإشارة | ${M.horizonBars} شموع × ${M.horizonInterval} |`);
+    L.push(`| فترة التهدئة بين الإشارات | ${M.cooldownMinutes} دقيقة |`);
+    L.push(`| حد الذاكرة | ${M.maxSignalsPerCoin} إشارة لكل عملة |`);
+    L.push(`| الأوزان | ${M.weightsBase} |`);
+    L.push(`| حلقة التدريب الذاتي | ${M.learning} |`);
+    L.push(`| مصنف الهبوط | ${M.dropClassifier} |`);
+    L.push(`| النموذج المدقق المرتبط | ${M.validatedModel} — ${M.validationDoc} |`);
+    L.push(`| مصدر البيانات | ${M.dataSource} |`);
+    L.push('');
+    L.push('## كيف تُحدَّث هذه الذاكرة');
+    L.push('');
+    L.push(
+      'عامل GitHub Actions يعمل كل 15 دقيقة بلا تدخل بشري: تحميل الذاكرة من المستودع ← جلب',
+      'أحدث الشموع الحقيقية المغلقة من Binance ← تقييم الإشارات المفتوحة وتسجيل الإشارات',
+      'الجديدة ← كتابة `data/memory.json` و`data/MEMORY.md` وتثبيتهما في المستودع. عند انقطاع',
+      'الاتصال بـ Binance تفشل الدورة صراحة ولا تُحدَّث الذاكرة — لا تُولَّد شموع افتراضية أبداً.'
+    );
+    L.push('');
+    L.push('## ملخص الإحصاءات');
+    L.push('');
+    L.push('| البند | القيمة |');
+    L.push('| --- | --- |');
+    L.push(`| إشارة مسجلة | ${g.total} |`);
+    L.push(
+      `| صحيحة / خاطئة / محايدة / قيد المتابعة | ${g.wins} / ${g.losses} / ${g.neutral} / ${g.open} |`
+    );
+    L.push(`| دقة الإشارات المحسومة | ${pct(g.accuracy)} |`);
+    L.push(`| معامل الربح | ${n2(g.profitFactor)} |`);
+    L.push(`| توقع الأثر لكل إشارة | ${n2(g.expectancy, 3)}% |`);
+    L.push(
+      `| دقة مصنف الهبوط | فرصة ${g.drop.oppOk}/${g.drop.oppTotal} · انهيار ${g.drop.collOk}/${g.drop.collTotal} |`
+    );
+    L.push('');
+    L.push('## الدقة لكل عملة');
+    L.push('');
+    L.push('| العملة | إشارات | صحيحة | خاطئة | محايدة | متابعة | الدقة | الثقة | معامل الربح | التوقع |');
+    L.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+    for (const c of g.perCoin) {
+      L.push(
+        `| ${c.symbol.replace('USDT', '')} | ${c.stats.total} | ${c.stats.wins} | ${c.stats.losses} | ${c.stats.neutral} | ${c.stats.open} | ${pct(c.stats.accuracy)} | ×${c.stats.trust.toFixed(2)} | ${n2(c.stats.profitFactor)} | ${n2(c.stats.expectancy, 3)}% |`
+      );
+    }
+    L.push('');
+    L.push('## أحدث الإشارات المسجلة (آخر 15)');
+    L.push('');
+    L.push('| الوقت (UTC) | العملة | الإشارة | الدخول | الهدف | الوقف | الثقة | النتيجة | الأثر |');
+    L.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+    for (const s of recent) {
+      const dec = coinDecimals(s.symbol);
+      const pnl =
+        s.pnlPct === undefined ? '—' : `${s.pnlPct >= 0 ? '+' : ''}${s.pnlPct.toFixed(2)}%`;
+      L.push(
+        `| ${new Date(s.time).toISOString()} | ${s.symbol.replace('USDT', '')} | ${s.action === 'BUY' ? 'شراء' : 'بيع'} | ${s.entry.toFixed(dec)} | ${s.target.toFixed(dec)} | ${s.stop.toFixed(dec)} | ${Math.round(s.conf)}% | ${statusAr[s.status] ?? s.status} | ${pnl} |`
+      );
+    }
+    L.push('');
+    L.push(
+      '_تنبيه: الذاكرة سجل قياس حي للنموذج وليست ضمان أداء مستقبلي — كل القيم أعلاه من شموع حقيقية مغلقة فقط._'
+    );
+    L.push('');
+    return L.join('\n');
   }
 
   static async reset() {
