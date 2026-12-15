@@ -68,7 +68,6 @@ export interface AnalyzeData {
   price: number;
   change24h: number;
   vol24h: number;
-  source: 'live' | 'sim';
   updatedAt: number;
   monitor: { interval: string; intervalAr: string; candlesSeen: number; lastCandleTime: number };
   chart: { tf: string; tfAr: string; candles: Array<{ t: number; o: number; h: number; l: number; c: number; v: number }> };
@@ -106,7 +105,25 @@ export interface AnalyzeData {
   };
 }
 
+/** بطاقة ارتباط الذاكرة بالنموذج (مرآة MemoryModelMeta في lib/memory.ts) */
+export interface MemoryModelView {
+  engine: string;
+  factors: string;
+  threshold: number;
+  horizonBars: number;
+  horizonInterval: string;
+  cooldownMinutes: number;
+  maxSignalsPerCoin: number;
+  weightsBase: string;
+  learning: string;
+  dropClassifier: string;
+  validatedModel: string;
+  validationDoc: string;
+  dataSource: string;
+}
+
 export interface MemoryData {
+  model?: MemoryModelView;
   global: {
     wins: number;
     losses: number;
