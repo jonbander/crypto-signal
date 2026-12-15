@@ -57,7 +57,6 @@ function CoinCard({ coin, onOpen }: { coin: CoinRow; onOpen: (s: string) => void
 export default function Home() {
   const [tab, setTab] = useState<Tab>('market');
   const [coins, setCoins] = useState<CoinRow[] | null>(null);
-  const [source, setSource] = useState<'live' | 'sim'>('live');
   const [selected, setSelected] = useState<string | null>(null);
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -70,7 +69,6 @@ export default function Home() {
       if (!mounted.current) return;
       if (json && Array.isArray(json.coins)) {
         setCoins(json.coins);
-        setSource(json.source);
         setUpdatedAt(json.updatedAt);
         setError(null);
       } else {
@@ -111,9 +109,9 @@ export default function Home() {
               <div className="sub">توصيات تداول العملات الرقمية · نموذج بذاكرة متراكمة</div>
             </div>
           </div>
-          <div className={`live-dot ${source === 'sim' ? 'sim' : ''}`}>
+          <div className={`live-dot ${error ? 'sim' : ''}`}>
             <span className="dot" />
-            {source === 'sim' ? 'محاكاة' : 'بيانات حية'}
+            {error ? 'انقطاع الاتصال' : 'بيانات حية'}
           </div>
         </div>
 
