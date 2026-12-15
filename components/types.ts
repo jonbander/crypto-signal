@@ -247,11 +247,19 @@ export function dropLabelAr(v: string): string {
 
 // ---- النموذج المدقق (بوابة الزخم · 4 ساعات) ----
 
+export interface StrategyFlipView {
+  effT: number; // لحظة سريان الحالة الجديدة (إغلاق شمعة التغيير)
+  side: 'LONG' | 'SHORT' | 'FLAT';
+  price: number; // إغلاق شمعة التغيير — سعر التنفيذ المرجعي
+}
+
 export interface StrategyCoinView {
   symbol: string;
   nameAr: string;
   decimals: number;
   price: number;
+  entryRef: number;
+  flips: StrategyFlipView[];
   side: 'LONG' | 'SHORT' | 'FLAT';
   sinceT: number | null;
   barsHeld: number;

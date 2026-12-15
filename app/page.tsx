@@ -6,11 +6,12 @@ import MemoryView from '@/components/MemoryView';
 import EngineView from '@/components/EngineView';
 import HowItWorks from '@/components/HowItWorks';
 import ValidatedView from '@/components/ValidatedView';
-import { IconMarket, IconBrain, IconGauge, IconHelp, IconTrend, IconBuy, IconSell, IconWait } from '@/components/icons';
+import PaperTradingView from '@/components/PaperTradingView';
+import { IconMarket, IconBrain, IconGauge, IconHelp, IconTrend, IconBuy, IconSell, IconWait, IconJournal } from '@/components/icons';
 import { type CoinRow, coinColor, coinInitials, dropClass, fmtPct, fmtPrice } from '@/components/types';
 import { MiniSpark } from '@/components/CoinDetail';
 
-type Tab = 'market' | 'model' | 'memory' | 'engine' | 'how';
+type Tab = 'market' | 'model' | 'paper' | 'memory' | 'engine' | 'how';
 
 function CoinCard({ coin, onOpen }: { coin: CoinRow; onOpen: (s: string) => void }) {
   const chgCls = coin.change24h > 0.05 ? 'up' : coin.change24h < -0.05 ? 'down' : 'flat';
@@ -140,6 +141,7 @@ export default function Home() {
         )}
 
         {tab === 'model' && <ValidatedView />}
+        {tab === 'paper' && <PaperTradingView />}
         {tab === 'memory' && <MemoryView onOpenCoin={openCoin} />}
         {tab === 'engine' && <EngineView />}
         {tab === 'how' && <HowItWorks />}
@@ -155,6 +157,10 @@ export default function Home() {
         <button className={`tab ${tab === 'model' ? 'active' : ''}`} onClick={() => setTab('model')}>
           <IconTrend />
           النموذج
+        </button>
+        <button className={`tab ${tab === 'paper' ? 'active' : ''}`} onClick={() => setTab('paper')}>
+          <IconJournal />
+          الورقي
         </button>
         <button className={`tab ${tab === 'memory' ? 'active' : ''}`} onClick={() => setTab('memory')}>
           <IconBrain />

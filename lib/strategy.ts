@@ -58,7 +58,16 @@ export const STRATEGY_VALIDATION = {
 export type StrategySide = 'LONG' | 'SHORT' | 'FLAT';
 export type StrategySource = 'live' | 'stale' | 'none';
 
+/** نقطة تغيّر حالة النموذج — تصبح فعالة عند إغلاق شمعة التغيير */
+export interface StrategyFlip {
+  effT: number; // لحظة سريان الحالة الجديدة (إغلاق شمعة التغيير)
+  side: StrategySide;
+  price: number; // إغلاق شمعة التغيير — سعر التنفيذ المرجعي
+}
+
 export interface ValidatedState {
+  entryRef: number;
+  flips: StrategyFlip[];
   symbol: string;
   bars: number;
   price: number;
@@ -172,6 +181,8 @@ export function computeValidatedState(
     symbol: coin.symbol,
     bars: n,
     price,
+    entryRef: price,
+    flips: [],
     side: 'FLAT',
     sinceT: null,
     barsHeld: 0,
@@ -194,8 +205,10 @@ export function computeValidatedState(
   const atrPct = a.map((v, i) => (isFinite(v) && closes[i] > 0 ? v / closes[i] : NaN));
 
   // الحالة الفعالة لكل شمعة: اتجاه EMA مبوّب بمرشح التقلب
+  // مع جمع نقاط التغيّر (flips) لاستخدامها في إعادة بناء التداول الورقي بدقة
   const eff: number[] = new Array(n).fill(0);
   let cur = 0;
+  const flipsAll: StrategyFlip[] = [];
   for (let i = 0; i < n; i++) {
     const raw = ef[i] - es[i];
     if (raw > 0) cur = 1;
@@ -204,6 +217,21 @@ export function computeValidatedState(
     const med = median(win);
     const active = isFinite(atrPct[i]) && isFinite(med) && atrPct[i] > med;
     eff[i] = active ? cur : 0;
+    if (i === 0) {
+      if (eff[0] !== 0) {
+        flipsAll.push({
+          effT: candles[0].t + STRATEGY.barMs,
+          side: eff[0] === 1 ? 'LONG' : 'SHORT',
+          price: closes[0],
+        });
+      }
+    } else if (eff[i] !== eff[i - 1]) {
+      flipsAll.push({
+        effT: candles[i].t + STRATEGY.barMs,
+        side: eff[i] === 1 ? 'LONG' : eff[i] === -1 ? 'SHORT' : 'FLAT',
+        price: closes[i],
+      });
+    }
   }
 
   const i = n - 1;
@@ -239,6 +267,8 @@ export function computeValidatedState(
     symbol: coin.symbol,
     bars: n,
     price,
+    entryRef: closes[Math.max(0, n - barsHeld)], // سعر إغلاق شمعة بدء الحالة الحالية
+    flips: flipsAll.slice(-24), // آخر 24 تغييراً — كافية لإعادة بناء أي فترة تداول ورقي
     side,
     sinceT: changeIdx >= 0 ? candles[changeIdx].t + STRATEGY.barMs : null, // لحظة سريان الحالة = إغلاق شمعة التغيير
     barsHeld,

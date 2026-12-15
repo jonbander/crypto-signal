@@ -96,3 +96,14 @@ export function IconTrend({ size = 21 }: { size?: number }) {
     </svg>
   );
 }
+
+export function IconJournal({ size = 21 }: { size?: number }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width={size} height={size}>
+      <rect x="4.5" y="3" width="15" height="18" rx="2.5" />
+      <path d="M8.5 8h7" />
+      <path d="M8.5 12h7" />
+      <path d="M8.5 16h4.5" />
+    </svg>
+  );
+}
