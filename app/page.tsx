@@ -5,11 +5,12 @@ import CoinDetail from '@/components/CoinDetail';
 import MemoryView from '@/components/MemoryView';
 import EngineView from '@/components/EngineView';
 import HowItWorks from '@/components/HowItWorks';
-import { IconMarket, IconBrain, IconGauge, IconHelp, IconBuy, IconSell, IconWait } from '@/components/icons';
+import ValidatedView from '@/components/ValidatedView';
+import { IconMarket, IconBrain, IconGauge, IconHelp, IconTrend, IconBuy, IconSell, IconWait } from '@/components/icons';
 import { type CoinRow, coinColor, coinInitials, dropClass, fmtPct, fmtPrice } from '@/components/types';
 import { MiniSpark } from '@/components/CoinDetail';
 
-type Tab = 'market' | 'memory' | 'engine' | 'how';
+type Tab = 'market' | 'model' | 'memory' | 'engine' | 'how';
 
 function CoinCard({ coin, onOpen }: { coin: CoinRow; onOpen: (s: string) => void }) {
   const chgCls = coin.change24h > 0.05 ? 'up' : coin.change24h < -0.05 ? 'down' : 'flat';
@@ -35,13 +36,15 @@ function CoinCard({ coin, onOpen }: { coin: CoinRow; onOpen: (s: string) => void
       </div>
       <MiniSpark data={coin.spark} color={coinColor(coin.symbol)} />
       <div className="sig-chip">
-        <span className={`badge ${cls}`}>
+        <span className={`badge ${cls}`}
+        >
           {v === 'BUY' ? <IconBuy size={13} /> : v === 'SELL' ? <IconSell size={13} /> : <IconWait size={13} />}
           {v === 'BUY' ? 'شراء' : v === 'SELL' ? 'بيع' : 'انتظار'}
         </span>
         <span className="sig-conf num">ثقة {coin.confidence}%</span>
         {coin.drop && (coin.drop.verdict === 'opportunity' || coin.drop.verdict === 'collapse') && (
-          <span className={`drop-mini ${dropClass(coin.drop.verdict)}`}>
+          <span className={`drop-mini ${dropClass(coin.drop.verdict)}`}
+          >
             {coin.drop.verdict === 'opportunity' ? 'هبوط فرصة' : 'حذر: انهيار'}
           </span>
         )}
@@ -136,6 +139,7 @@ export default function Home() {
           </>
         )}
 
+        {tab === 'model' && <ValidatedView />}
         {tab === 'memory' && <MemoryView onOpenCoin={openCoin} />}
         {tab === 'engine' && <EngineView />}
         {tab === 'how' && <HowItWorks />}
@@ -147,6 +151,10 @@ export default function Home() {
         <button className={`tab ${tab === 'market' ? 'active' : ''}`} onClick={() => setTab('market')}>
           <IconMarket />
           السوق
+        </button>
+        <button className={`tab ${tab === 'model' ? 'active' : ''}`} onClick={() => setTab('model')}>
+          <IconTrend />
+          النموذج
         </button>
         <button className={`tab ${tab === 'memory' ? 'active' : ''}`} onClick={() => setTab('memory')}>
           <IconBrain />
