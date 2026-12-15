@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "collect-memory": "tsx scripts/collect-memory.ts"
   },
   "dependencies": {
     "next": "16.5.1",
@@ -16,6 +17,7 @@
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "tsx": "^4.23.16",
     "typescript": "^5"
   }
 }

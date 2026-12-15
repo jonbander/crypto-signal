@@ -419,6 +419,12 @@ export class MemoryStore {
     return { lastAction: mem.lastAction, stats: statsOfCoin(mem) };
   }
 
+  /** حفظ فوري مخصص للمهام القصيرة التي تنتهي بعد تحديث عدة عملات. */
+  static async flush(): Promise<void> {
+    await this.ready();
+    await persist(true);
+  }
+
   static async coinMem(symbol: string): Promise<CoinMemory> {
     await this.ready();
     if (!data!.coins[symbol]) {
