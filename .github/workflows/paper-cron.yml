@@ -21,12 +21,21 @@ concurrency:
 
 jobs:
   sync:
-    runs-on: ubuntu-slim
-    timeout-minutes: 12
+    # ubuntu-latest آلة افتراضية كاملة بصلاحيات sudo ودعم نفق VPN —
+    # ubuntu-slim حاوية بلا صلاحيات (لا TUN) وبحد 15 دقيقة فلا يصلح هنا.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      # تجاوز حظر IP الجغرافي (HTTP 451) عبر VPN Gate مفتوح المصدر عند الحاجة —
+      # يتخطى نفسه تلقائياً إن كان الوصول المباشر يعمل، ولا يُفشل الدورة أبداً.
+      - name: تجاوز حظر الـ IP عبر VPN مفتوح المصدر عند الحاجة
+        uses: ./.github/actions/setup-vpn
+        continue-on-error: true
+        timeout-minutes: 10
 
       - uses: actions/setup-node@v4
         with:
