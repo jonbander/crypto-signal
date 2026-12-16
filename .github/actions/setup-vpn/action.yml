@@ -1,0 +1,11 @@
+name: 'setup-market-vpn'
+description: >
+  تجاوز حظر IP الجغرافي لمصادر بيانات السوق (Binance / المرآة الرسمية / Bybit)
+  عبر شبكة VPN Gate مفتوحة المصدر — يعمل فقط عند فشل الوصول المباشر،
+  ولا يُفشل الدورة أبداً (أسوأ حالة: نكمل بلا VPN).
+runs:
+  using: 'composite'
+  steps:
+    - name: فحص الوصول المباشر ثم الاتصال بشبكة VPN Gate عند الحاجة
+      shell: bash
+      run: sudo bash "${{ github.action_path }}/connect.sh"
