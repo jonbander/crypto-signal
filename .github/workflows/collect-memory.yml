@@ -16,25 +16,32 @@ concurrency:
 
 jobs:
   collect:
-    runs-on: ubuntu-slim
-    timeout-minutes: 12
+    # ubuntu-latest آلة افتراضية كاملة بصلاحيات sudo ودعم نفق VPN —
+    # ubuntu-slim حاوية بلا صلاحيات (لا TUN) وبحد 15 دقيقة فلا يصلح هنا.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout memory state
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
+      # تجاوز حظر IP الجغرافي (HTTP 451) عبر VPN Gate مفتوح المصدر عند الحاجة —
+      # يتخطى نفسه تلقائياً إن كان الوصول المباشر يعمل، ولا يُفشل الدورة أبداً.
+      - name: تجاوز حظر الـ IP عبر VPN مفتوح المصدر عند الحاجة
+        uses: ./.github/actions/setup-vpn
+        continue-on-error: true
+        timeout-minutes: 10
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: npm
 
-      - name: Install dependencies
-        run: npm ci
-
+      # بلا npm ci: السكربت يعتمد فقط على وحدات node: المدمجة + ملفات lib المحلية
+      # وtsx يُجلب مؤقتاً عبر npx — أسرع وأقل هشاشة من تثبيت شجرة التبعيات كاملة.
       - name: Collect market data and update memory
-        run: npm run collect-memory
+        run: npx -y tsx@4 scripts/collect-memory.ts
 
       - name: Commit updated memory
         run: |
