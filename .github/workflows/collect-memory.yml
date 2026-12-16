@@ -8,8 +8,10 @@ on:
 permissions:
   contents: write
 
+# مجموعة التزامن مشتركة مع عامل الورقي (paper-cron.yml) — لا يتزاحم العاملان
+# على دفع تثبيتات متقاطعة، وكل دورة تُنفَّذ بالتتابع.
 concurrency:
-  group: crypto-signal-memory
+  group: repo-state-sync
   cancel-in-progress: false
 
 jobs:
@@ -38,7 +40,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/memory.json
+          git pull --rebase --autostash origin main
+          git add data/memory.json data/MEMORY.md
           if git diff --cached --quiet; then
             echo "No memory changes to commit"
           else
