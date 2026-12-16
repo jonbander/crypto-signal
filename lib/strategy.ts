@@ -1,6 +1,7 @@
 import type { Candle } from './indicators';
 import { ema, atr } from './indicators';
 import type { CoinDef } from './coins';
+import { realCandles } from './sources';
 
 /**
  * النموذج المدقق — «بوابة الزخم على 4 ساعات»
@@ -86,70 +87,39 @@ export interface ValidatedState {
   ready: boolean;
 }
 
-const BASES = ['https://api.binance.com', 'https://data-api.binance.vision'];
-const PAGE = 1000;
 const TTL_MS = 10 * 60 * 1000; // الحالة تتغير كل 4 ساعات — تجديد كل 10 دقائق كافٍ
 
 type CacheEntry = { ts: number; candles: Candle[]; source: 'live' | 'stale' };
 const cache = new Map<string, CacheEntry>();
 
-async function fetchPage(symbol: string, startTime: number): Promise<Candle[] | null> {
-  for (const base of BASES) {
-    try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 8000);
-      try {
-        const res = await fetch(
-          `${base}/api/v3/klines?symbol=${symbol}&interval=4h&startTime=${startTime}&limit=${PAGE}`,
-          { signal: ctrl.signal, cache: 'no-store' }
-        );
-        if (!res.ok) continue;
-        const raw = (await res.json()) as unknown[];
-        if (!Array.isArray(raw)) continue;
-        return raw.map((r) => {
-          const a = r as [number, string, string, string, string, string, ...unknown[]];
-          return {
-            t: Number(a[0]),
-            o: Number(a[1]),
-            h: Number(a[2]),
-            l: Number(a[3]),
-            c: Number(a[4]),
-            v: Number(a[5]),
-          };
-        });
-      } finally {
-        clearTimeout(timer);
-      }
-    } catch {
-      // جرب القاعدة التالية
-    }
-  }
-  return null;
-}
-
-/** تاريخ شموع 4 ساعات منذ 2025-01-01 (مغلفة فقط) */
+/** تاريخ شموع 4 ساعات منذ 2025-01-01 (مغلفة فقط) عبر طبقة المصادر المشتركة */
 export async function get4hHistory(
   coin: CoinDef
 ): Promise<{ candles: Candle[]; source: StrategySource }> {
   const key = coin.symbol;
   const hit = cache.get(key);
-  const fresh = hit && Date.now() - hit.ts < TTL_MS;
-  if (fresh && hit) return { candles: hit.candles, source: 'live' };
+  if (hit && Date.now() - hit.ts < TTL_MS) return { candles: hit.candles, source: 'live' };
 
   const now = Date.now();
-  let t = STRATEGY.historyStart;
-  const all: Candle[] = [];
-  for (let guard = 0; guard < 12; guard++) {
-    const page = await fetchPage(coin.symbol, t);
-    if (!page || page.length === 0) break;
-    for (const c of page) {
-      if (c.t + STRATEGY.barMs <= now) all.push(c); // شمعة مغلقة فقط
+  let fetched: Candle[] = [];
+  try {
+    const r = await realCandles(coin.symbol, STRATEGY.interval, {
+      startMs: STRATEGY.historyStart,
+    });
+    fetched = r.candles;
+    // الشفافية الكاملة: عند اللجوء لمصدر بديل عن Binance يُسجَّل ذلك في سجل التنفيذ
+    if (r.source !== 'binance') {
+      console.log(`[مصادر] ${coin.symbol} 4h: استُخدم ${r.source} — Binance غير متاح من هذه البيئة`);
     }
-    const last = page[page.length - 1];
-    if (page.length < PAGE) break;
-    t = last.t + STRATEGY.barMs;
+  } catch {
+    // كل المصادر فشلت — نستخدم آخر نسخة محفوظة إن وجدت (وسم stale) وإلا none
+    if (hit) return { candles: hit.candles, source: 'stale' };
+    return { candles: [], source: 'none' };
   }
-  all.sort((a, b) => a.t - b.t);
+
+  const all = fetched
+    .filter((c) => c.t + STRATEGY.barMs <= now) // شمعة مغلقة فقط
+    .sort((a, b) => a.t - b.t);
 
   if (all.length > 0) {
     cache.set(key, { ts: Date.now(), candles: all, source: 'live' });

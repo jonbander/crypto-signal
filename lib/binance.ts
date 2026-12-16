@@ -1,33 +1,24 @@
 import type { Candle } from './indicators';
+import { realCandles } from './sources';
 
 /**
- * جلب شموع Binance الحقيقية فقط — سياسة صارمة بلا أي استثناء:
+ * جلب شموع السوق الحقيقية — سياسة صارمة بلا أي استثناء:
  *
- * النموذج يتعلم من قيم حقيقية مغلقة فقط. عند تعذر الاتصال بكلا المصدرين
- * يُرمى خطأ صريح (BINANCE_UNAVAILABLE) بدل توليد شموع افتراضية أو محاكاة —
- * فيتوقف التحديث والتعلم لحظة الانقطاع ولا تتلوث الذاكرة أو الواجهة ببيانات مفبركة.
+ * النموذج يتعلم من قيم حقيقية مغلقة فقط. التنفيذ يتم عبر طبقة المصادر المشتركة
+ * (lib/sources.ts): Binance الأصلي ← مرآته الرسمية binance.vision ← Bybit
+ * (منصة حقيقية تعمل من عناوين خوادم التنفيذ الأمريكية التي يمنعها Binance).
+ * عند فشل جميع المصادر يُرمى خطأ صريح (BINANCE_UNAVAILABLE) بدل توليد شموع
+ * افتراضية أو محاكاة — فيتوقف التحديث والتعلم لحظة الانقطاع ولا تتلوث الذاكرة
+ * أو الواجهة ببيانات مفبركة.
  */
 
-const BASES = ['https://api.binance.com', 'https://data-api.binance.vision'];
 const TTL_MS = 20_000;
 
 type CacheEntry = { ts: number; candles: Candle[] };
 const cache = new Map<string, CacheEntry>();
 
-async function fetchJson(url: string, timeoutMs = 6000): Promise<unknown> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.json();
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /**
- * شموع حقيقية مغلقة من Binance. يعيد هذا التابع بيانات حية أو يرمي خطأ —
+ * شموع حقيقية مغلقة. يعيد هذا التابع بيانات حية أو يرمي خطأ —
  * لا يعود أبداً ببيانات مُصنّعة أو افتراضية.
  */
 export async function getKlines(
@@ -39,41 +30,18 @@ export async function getKlines(
   const hit = cache.get(key);
   if (hit && Date.now() - hit.ts < TTL_MS) return hit.candles;
 
-  const errors: string[] = [];
-  for (const base of BASES) {
-    try {
-      const raw = await fetchJson(
-        `${base}/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`
-      );
-      if (!Array.isArray(raw)) {
-        errors.push(`${base}: رد غير متوقع`);
-        continue;
-      }
-      const candles: Candle[] = raw.map((r: unknown) => {
-        const a = r as [number, string, string, string, string, string, ...unknown[]];
-        return {
-          t: Number(a[0]),
-          o: Number(a[1]),
-          h: Number(a[2]),
-          l: Number(a[3]),
-          c: Number(a[4]),
-          v: Number(a[5]),
-        };
-      });
-      if (candles.length === 0) {
-        errors.push(`${base}: رد فارغ`);
-        continue;
-      }
-      cache.set(key, { ts: Date.now(), candles });
-      return candles;
-    } catch (e) {
-      errors.push(`${base}: ${e instanceof Error ? e.message : String(e)}`);
-    }
+  const { candles, source } = await realCandles(symbol, interval, { limit });
+
+  // الشفافية الكاملة: عند اللجوء لمصدر بديل عن Binance يُسجَّل ذلك في سجل التنفيذ
+  // ليكون سلوك البيانات في كل دورة قابلاً للتدقيق لاحقاً.
+  if (source !== 'binance') {
+    console.log(
+      `[مصادر] ${symbol} ${interval}: استُخدم ${source} — Binance غير متاح من هذه البيئة`
+    );
   }
-  throw new Error(
-    `BINANCE_UNAVAILABLE: تعذر جلب شموع ${symbol} (${interval}) من كلا المصدرين — ` +
-      `${errors.join(' | ')}. النموذج يقبل القيم الحقيقية فقط ولن تُولَّد شموع بديلة.`
-  );
+
+  cache.set(key, { ts: Date.now(), candles });
+  return candles;
 }
 
 /** سعر حالي + تغيّر 24 ساعة + حجم مشتق من الشموع نفسها */
