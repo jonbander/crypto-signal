@@ -1,0 +1,120 @@
+# تشخيص الشبكة على الـ runner نفسه — يجيب بدقة على ثلاثة أسئلة:
+#   1) أي مصادر السوق متاحة مباشرة قبل الـ VPN؟ (رموز HTTP الحقيقية)
+#   2) هل خطوة VPN Gate نفسها المستخدمة في الدورات تعمل؟
+#   3) هل تنجح دورة جمع كاملة بعدها؟
+# التقرير يُكتب في data/diagnostic-report.md ويُثبّت في المستودع —
+# فتُقرأ النتائج من الملف مباشرة دون حاجة لفتح سجلات Actions.
+#
+# يعمل تلقائياً عند تعديل هذا الملف نفسه فقط (paths) حتى لا يُعاد
+# تشغيله مع كل تثبيت للذاكرة أو التقرير — بالإضافة للتشغيل اليدوي.
+name: network-diagnostic
+
+on:
+  push:
+    paths:
+      - '.github/workflows/network-diagnostic.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: repo-state-sync
+  cancel-in-progress: false
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: فحص المصادر قبل الـ VPN
+        run: |
+          for u in \
+            "binance|https://api.binance.com/api/v3/ping" \
+            "binance-vision|https://data-api.binance.vision/api/v3/ping" \
+            "bybit|https://api.bybit.com/v5/market/time"; do
+            name="${u%%|*}"; url="${u#*|}"
+            c=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 12 "$url" 2>/dev/null)
+            case "$c" in ''|*[!0-9]*) c=000 ;; esac
+            echo "$name: HTTP $c"
+          done > /tmp/before.txt
+          trace=$(curl -sS --max-time 8 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | grep -E '^(ip|loc)=' | tr '\n' ' ' || true)
+          echo "runner-exit: ${trace:-?}" >> /tmp/before.txt
+          cat /tmp/before.txt
+
+      # نفس خطوة الدورات المجدولة بالضبط — لكن مع تثبيت نتيجتها في التقرير
+      - name: VPN (نفس خطوة الدورات بالضبط)
+        id: vpn
+        uses: ./.github/actions/setup-vpn
+        continue-on-error: true
+        timeout-minutes: 10
+
+      - name: فحص المصادر بعد الـ VPN
+        run: |
+          for u in \
+            "binance|https://api.binance.com/api/v3/ping" \
+            "binance-vision|https://data-api.binance.vision/api/v3/ping" \
+            "bybit|https://api.bybit.com/v5/market/time"; do
+            name="${u%%|*}"; url="${u#*|}"
+            c=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 12 "$url" 2>/dev/null)
+            case "$c" in ''|*[!0-9]*) c=000 ;; esac
+            echo "$name: HTTP $c"
+          done > /tmp/after.txt
+          trace=$(curl -sS --max-time 8 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | grep -E '^(ip|loc)=' | tr '\n' ' ' || true)
+          echo "runner-exit: ${trace:-?}" >> /tmp/after.txt
+          cat /tmp/after.txt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # دورة جمع حقيقية كاملة — إن نجحت فهذا إثبات أن المنظومة كلها تعمل
+      - name: دورة جمع كاملة (نفس أمر الدورات المجدولة)
+        id: collect
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          npx -y tsx@4 scripts/collect-memory.ts 2>&1 | tee /tmp/collect.log
+
+      # التقرير يُكتب ويُثبّت في كل الحالات — نجاحاً أم فشلاً
+      - name: كتابة تقرير التشخيص وتثبيته في المستودع
+        if: always()
+        run: |
+          {
+            echo "# تقرير تشخيص الشبكة — runner"
+            echo ""
+            echo "- الوقت (UTC): $(date -u '+%Y-%m-%d %H:%M:%S')"
+            echo ""
+            echo "## قبل الـ VPN"
+            echo '```'
+            cat /tmp/before.txt 2>/dev/null || echo "(فشل الفحص الأول)"
+            echo '```'
+            echo ""
+            echo "- نتيجة خطوة الـ VPN: outcome=${{ steps.vpn.outcome }} / conclusion=${{ steps.vpn.conclusion }}"
+            echo ""
+            echo "## بعد الـ VPN"
+            echo '```'
+            cat /tmp/after.txt 2>/dev/null || echo "(فشل الفحص الثاني)"
+            echo '```'
+            echo ""
+            echo "## دورة الجمع الكاملة"
+            echo "- outcome=${{ steps.collect.outcome }} / conclusion=${{ steps.collect.conclusion }}"
+            echo '```'
+            tail -40 /tmp/collect.log 2>/dev/null || echo "(بلا مخرجات)"
+            echo '```'
+          } > data/diagnostic-report.md
+          cat data/diagnostic-report.md
+          git config user.name "diag-bot"
+          git config user.email "diag-bot@users.noreply.github.com"
+          git pull --rebase --autostash origin main
+          git add data/diagnostic-report.md data/memory.json data/MEMORY.md
+          if git diff --cached --quiet; then
+            echo "لا تغييرات للتثبيت"
+          else
+            git commit -m "diag: تقرير تشخيص الشبكة $(date -u '+%Y-%m-%d %H:%M UTC')"
+            git push
+          fi
