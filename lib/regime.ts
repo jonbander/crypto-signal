@@ -24,9 +24,11 @@ export type Regime4h = 'LONG' | 'SHORT' | 'FLAT';
  */
 export function regimeAt(flips: readonly StrategyFlip[], t: number): Regime4h | undefined {
   if (!Array.isArray(flips) || flips.length === 0) return undefined;
+  // ترتيب دفاعي فعلي (لا افتراضاً): أي اختلال في ترتيب المصدر لا يجعل الحكم خاطئاً
+  const sorted = [...flips].sort((a, b) => a.effT - b.effT);
   let regime: Regime4h | undefined = undefined;
-  for (let i = 0; i < flips.length; i++) {
-    const f = flips[i];
+  for (let i = 0; i < sorted.length; i++) {
+    const f = sorted[i];
     if (!f || !isFinite(f.effT)) continue;
     if (f.effT <= t) regime = f.side;
     else break;

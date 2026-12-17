@@ -20,7 +20,13 @@ export const PAPER_FEES_PCT = 0.2; // ذهاباً وإياباً
 export const PAPER_ALLOC_PCT = 10; // نسبة الرصيد لكل مركز عند تقلب وسيط (سقف الحجم)
 export const PAPER_START_BALANCE = 10000; // الرصيد الورقي الابتدائي بالدولار
 export const PAPER_TARGET_WINRATE = 80; // هدف معدل النجاح %
-export const PAPER_GATE_WEEKS = 8; // بوابة أسابيع التداول الورقي قبل المال الحقيقي
+/**
+ * بوابة أسابيع التداول الورقي قبل المال الحقيقي — 12 أسبوعاً (كانت 8):
+ * مدت ممددة عمداً لأن بيانات التدريب التاريخية من Binance بينما التشغيل الحي قد
+ * يمر عبر مرآة Binance أو Bybit عند انسداد خوادم التنفيذ — فالنافذة الأطول تعطي
+ * عينة تغطي أدوار المصادر المختلفة وتحجب قراراً على إحصاءات صغيرة.
+ */
+export const PAPER_GATE_WEEKS = 12;
 export const PAPER_MIN_SAMPLES = 5; // أدنى عدد صفقات لاعتماد إحصاء عملة
 export const PAPER_STORAGE_KEY = 'signal-paper-v1';
 

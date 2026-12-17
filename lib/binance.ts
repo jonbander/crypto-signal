@@ -1,5 +1,5 @@
 import type { Candle } from './indicators';
-import { realCandles } from './sources';
+import { candleIntervalMs, realCandles } from './sources';
 
 /**
  * جلب شموع السوق الحقيقية — سياسة صارمة بلا أي استثناء:
@@ -17,6 +17,18 @@ const TTL_MS = 20_000;
 type CacheEntry = { ts: number; candles: Candle[] };
 const cache = new Map<string, CacheEntry>();
 
+/** تتبع المصدر الفعلي المستخدم آخر مرة لكل (رمز:إطار) — لأغراض الشفافية والتوثيق */
+const lastSourceBy = new Map<string, string>();
+
+/**
+ * اسم المصدر الذي جلب آخر شموع ناجحة لهذا الرمز والإطار
+ * ('binance' | 'binance-vision' | 'bybit') أو undefined قبل أول جلب ناجح.
+ * يشيخ تلقائياً مع كل دورة — يُستخدم لختم مصدر البيانات في الذاكرة والحالة.
+ */
+export function lastSourceOf(symbol: string, interval: string): string | undefined {
+  return lastSourceBy.get(`${symbol}:${interval}`);
+}
+
 /**
  * شموع حقيقية مغلقة. يعيد هذا التابع بيانات حية أو يرمي خطأ —
  * لا يعود أبداً ببيانات مُصنّعة أو افتراضية.
@@ -30,9 +42,20 @@ export async function getKlines(
   const hit = cache.get(key);
   if (hit && Date.now() - hit.ts < TTL_MS) return hit.candles;
 
-  const { candles, source } = await realCandles(symbol, interval, { limit });
+  const { candles: raw, source } = await realCandles(symbol, interval, { limit });
+  lastSourceBy.set(`${symbol}:${interval}`, source);
 
-  // الشفافية الكاملة: عند اللجوء لمصدر بديل عن Binance يُسجَّل ذلك في سجل التنفيذ
+  // ضمان «مغلقة فقط» فعلياً: مصادر klines تعيد آخر شمعة جارية (غير مغلقة) —
+  // تُسقَط هنا حتى لا تُسجّل إشارة أو يُبنى قرار على إغلاق لم يقع بعد.
+  // (get4hHistory يفلتر بنفسه لمساره، وهذا هو نقطة الضبط لإطارات المراقبة الحية)
+  const bar = candleIntervalMs(interval);
+  const now = Date.now();
+  const candles = bar > 0 ? raw.filter((c) => c.t + bar <= now) : raw;
+  if (candles.length === 0) {
+    throw new Error(`BINANCE_UNAVAILABLE: كل شموع ${symbol} (${interval}) غير مغلقة بعد`);
+  }
+
+  // الشفافية الكاملة: عند اللجوء لمصدر بديل عن Binance يُسجّل ذلك في سجل التنفيذ
   // ليكون سلوك البيانات في كل دورة قابلاً للتدقيق لاحقاً.
   if (source !== 'binance') {
     console.log(
