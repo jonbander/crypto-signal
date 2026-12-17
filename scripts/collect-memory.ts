@@ -1,9 +1,10 @@
 // مجمع الذاكرة التلقائي — يعمل على GitHub Actions كل 15 دقيقة بلا تدخل بشري
 // ولا يحتاج فتح التطبيق إطلاقاً.
 //
-// سياسة البيانات الصارمة: قيم حقيقية مغلقة من Binance فقط. getKlines ترمي خطأ
-// (BINANCE_UNAVAILABLE) عند تعذر الاتصال ولا تولّد شموع افتراضية أبداً — فتفشل
-// الدورة صراحة ولا تُحدّث الذاكرة إلا من قيم حقيقية.
+// سياسة البيانات الصارمة: قيم حقيقية مغلقة فقط — Binance أولاً ثم مرآته الرسمية
+// (binance.vision) ثم Bybit. getKlines ترمي خطأ (BINANCE_UNAVAILABLE) عند فشل جميع
+// المصادر ولا تولّد شموع افتراضية أبداً — فتفشل الدورة صراحة ولا تُحدّث الذاكرة
+// إلا من قيم حقيقية، ويُختم مصدر كل عملة داخل memory.json (sync.provider).
 //
 // كل دورة:
 // 1) جلب شموع بيتكوين (مرجع عدوى السوق لمصنف الهبوط) — فشلها يوقف الدورة كاملة
@@ -18,7 +19,7 @@
 
 import { writeFileSync } from 'node:fs';
 import { COINS } from '../lib/coins';
-import { getKlines } from '../lib/binance';
+import { getKlines, lastSourceOf } from '../lib/binance';
 import { computeAll } from '../lib/indicators';
 import { decideAt, BUY_TH } from '../lib/engine';
 import { learningProfileFor } from '../lib/learning';
@@ -46,6 +47,11 @@ async function main() {
       try {
         const { candles, source } = await get4hHistory(coin);
         if (source === 'none' || candles.length === 0) return;
+        if (source === 'stale') {
+          // نظام خارج التزامن لا يصلح حكماً: لا حجب ولا لقطة من نقاط تغيّر قديمة
+          console.warn(`[نظام4س] ${coin.symbol}: بيانات قديمة (stale) — تعطيل حكم النظام لهذه الدورة`);
+          return;
+        }
         const st = computeValidatedState(coin, candles);
         if (!st.ready) return;
         const flips = st.flips;
@@ -89,7 +95,14 @@ async function main() {
         regime4h: REGIME_GATE_ENABLED ? regime4h : null,
       });
       if (decision.regimeGuard) regimeBlocked++;
-      await MemoryStore.updateCoin(coin.symbol, candles, indicators, decision, regime4h);
+      await MemoryStore.updateCoin(
+        coin.symbol,
+        candles,
+        indicators,
+        decision,
+        regime4h,
+        lastSourceOf(coin.symbol, '15m')
+      );
       actions[decision.action] = (actions[decision.action] ?? 0) + 1;
       collected++;
     } catch (e) {
@@ -100,6 +113,13 @@ async function main() {
   }
   if (collected === 0) {
     throw new Error('فشل جلب بيانات حقيقية لكل العملات — لن تُحدّث الذاكرة في هذه الدورة');
+  }
+  // تزامن الذاكرة الزمني: الدورة تُحفظ كاملة أو لا تُحفظ (سماح لعاملة واحدة معطوبة فقط) —
+  // خلط تحديثات طازجة وقدماء يفسد المقارنات بين العملات ومعايرة الثقة
+  if (skipped.length > 1) {
+    throw new Error(
+      `فشلت ${skipped.length} عملات (${skipped.join(', ')}) — إلغاء حفظ الدورة للحفاظ على تزامن الذاكرة الزمني`
+    );
   }
 
   // 4+5) الحفظ الفوري ثم توليد السجل المقروء المرتبط بالنموذج

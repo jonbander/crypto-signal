@@ -5,11 +5,11 @@
 // 1) جلب تاريخ شموع 4 ساعات المغلقة من Binance (get4hHistory — بنفس المصدر والاحتياطات)
 // 2) حساب حالة النموذج المدقق ونقاط تغيّره (computeValidatedState → flips)
 // 3) تمرير flips إلى محرك الورقي ذاته المستخدم في التطبيق (reconcilePaper في lib/paper.ts)
-//    فتُسجَّل الصفقات بسعر إغلاق شمعة التغيير بدقة — لا أسعار لحظية ولا صفقات رجعية.
+//    فتُسجّل الصفقات بسعر إغلاق شمعة التغيير بدقة — لا أسعار لحظية ولا صفقات رجعية.
 //
-// الحالة المرجعية: data/paper-state.json في المستودع. كل مزامنة تحدّثه وتُثبَّت في commit
+// الحالة المرجعية: data/paper-state.json في المستودع. كل مزامنة تحدّثه وتُثبّت في commit
 // جديد، فيصبح سجل التثبيتات هو سجل الحياة الكامل للحساب الورقي — وهو ذاته إثبات
-// «تشغيل 8 أسابيع بلا تدخل» المطلوب في بوابة المرحلة 5.
+// «تشغيل 12 أسبوعاً بلا تدخل» المطلوب في بوابة المرحلة 5.
 //
 // أول تشغيل (بلا ملف حالة) يثبّت خط الأساس من حالة النموذج لحظة البدء تماماً كزر
 // «بدء التداول الورقي» في الواجهة: العدّاد يبدأ من لحظة الإنشاء وما قبلها لا يُحسب.
@@ -25,6 +25,7 @@ import {
   computeStats,
   PAPER_START_BALANCE,
   PAPER_TARGET_WINRATE,
+  PAPER_GATE_WEEKS,
   type PaperState,
 } from '../lib/paper';
 import type { StrategyCoinView } from '../components/types';
@@ -79,6 +80,7 @@ function summaryLine(
 async function main(): Promise<void> {
   const now = Date.now();
   console.log(`=== مزامنة التداول الورقي — ${new Date(now).toISOString()} ===`);
+  const srcCount: Record<string, number> = {};
 
   // 1+2) حالة النموذج لكل العملات — نفس منطق /api/strategy حرفياً
   const results = await Promise.all(
@@ -89,6 +91,14 @@ async function main(): Promise<void> {
           console.warn(`[${coin.symbol}] بلا بيانات شموع — تُتجاهل في هذه المزامنة`);
           return null;
         }
+        if (source === 'stale') {
+          // استمرارية الحساب أولوية هنا: نقاط التغيّر القديمة تُستخدم لإدارة المراكز القائمة
+          // فقط مع تحذير صريح بأنها قد لا تعكس آخر إغلاق 4 ساعات — لا تُمرّ بصمت أبداً
+          console.warn(
+            `[${coin.symbol}] بيانات نظام 4 ساعات قديمة (stale) — تُستخدم لاستمرارية الحساب وقد لا تعكس آخر إغلاق`
+          );
+        }
+        srcCount[source] = (srcCount[source] ?? 0) + 1;
         const st = computeValidatedState(coin, candles);
         console.log(
           `[${coin.symbol}] جاهزة: ${st.bars} شمعة · الحالة ${st.side} · نقاط التغيّر ${st.flips.length}`
@@ -101,8 +111,14 @@ async function main(): Promise<void> {
     })
   );
   const coins = results.filter((c): c is StrategyCoinView => c !== null);
+  console.log(
+    `حالة بيانات نظام 4 ساعات: ` +
+      Object.entries(srcCount)
+        .map(([k, v]) => `${k}×${v}`)
+        .join(' · ')
+  );
   if (coins.length === 0) {
-    throw new Error('فشل جلب البيانات لكل العملات — لن تُعدَّل الحالة في هذا التشغيل');
+    throw new Error('فشل جلب البيانات لكل العملات — لن تُعدَّل الحالة في هذا التشغيل');
   }
 
   // 3) الحالة السابقة من المستودع — أو حساب جديد بخط أساس لحظة الآن (لا صفقات رجعية)
@@ -162,7 +178,7 @@ async function main(): Promise<void> {
         `- الرصيد: $${state.balance.toFixed(2)} من $${PAPER_START_BALANCE.toLocaleString('en-US')}`,
         `- مراكز مفتوحة: ${state.positions.length}`,
         `- حركات هذه المزامنة: ${events.length}`,
-        `- الهدف المعتمد: نجاح ≥ ${PAPER_TARGET_WINRATE}% خلال 8 أسابيع — القياس يجري تلقائياً بلا تدخل`,
+        `- الهدف المعتمد: نجاح ≥ ${PAPER_TARGET_WINRATE}% خلال ${PAPER_GATE_WEEKS} أسابيع — القياس يجري تلقائياً بلا تدخل`,
         '',
       ].join('\n') + '\n'
     );
