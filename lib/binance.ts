@@ -55,7 +55,7 @@ export async function getKlines(
     throw new Error(`BINANCE_UNAVAILABLE: كل شموع ${symbol} (${interval}) غير مغلقة بعد`);
   }
 
-  // الشفافية الكاملة: عند اللجوء لمصدر بديل عن Binance يُسجّل ذلك في سجل التنفيذ
+  // الشفافية الكاملة: عند اللجوء لمصدر بديل عن Binance يُسجَّل ذلك في سجل التنفيذ
   // ليكون سلوك البيانات في كل دورة قابلاً للتدقيق لاحقاً.
   if (source !== 'binance') {
     console.log(
