@@ -12,7 +12,7 @@ import {
 } from './learning';
 import { STRATEGY_VALIDATION } from './strategy';
 import type { Regime4h } from './regime';
-import { getKlines } from './binance';
+import { getKlines, lastSourceOf } from './binance';
 import { COINS, coinDecimals } from './coins';
 
 /**
@@ -115,9 +115,17 @@ function regimeAccOf(signals: MemSignal[]): {
   return { aligned: grp('aligned'), counter: grp('counter'), none: grp('none') };
 }
 
+/** ختم مصدر البيانات لكل عملة — يجعل قدم كل شريحة ذاكرة معروفة صراحة */
+export interface CoinSyncMeta {
+  at: number; // لحظة آخر تحديث ناجح للعملة
+  provider: string; // المصدر الفعلي ('binance' | 'binance-vision' | 'bybit')
+}
+
 export interface CoinMemory {
   lastAction: string; // آخر حالة للنموذج (لتفادي تكرار الإشارة)
   signals: MemSignal[];
+  /** ختم آخر مزامنة ناجحة — غيابه يعني أن العملة لم تُحدّث بعد من هذه الدورة */
+  sync?: CoinSyncMeta;
 }
 
 export interface MemoryFile {
@@ -318,12 +326,17 @@ export function evaluateSignalFromCandles(sig: MemSignal, candles: Candle[]): Me
       }
     }
   }
-  // انتهى أفق المتابعة دون لمس الهدف أو الوقف -> خروج عند آخر شمعة في الأفق
+  // انتهى أفق المتابعة دون لمس الهدف أو الوقف -> خروج عند إغلاق شمعة الأفق الثامنة.
+  // الحسم يتطلب أن يكون إغلاق آخر شمعة داخل الأفق قد وقع فعلاً (شمعة الثامنة متاحة) —
+  // أفق جزئي (كالذي تراه الحلقة الحية بعد 2-3 شموع مثلاً) لا يُحسم مبكراً وإلا بقيت مفتوحة
+  // حتى لمس حاجز أو اكتمال الأفق — وإلا لاختلفت نتيجة الحية عن إعادة البناء التاريخية.
   let exitCandle: Candle | null = null;
   for (const cd of candles) {
     if (cd.t > sig.time && cd.t <= horizonEnd) exitCandle = cd;
   }
-  if (exitCandle) {
+  const newestCloseT = candles.length > 0 ? candles[candles.length - 1].t + INTERVAL_MS_15 : 0;
+  const horizonComplete = newestCloseT >= horizonEnd;
+  if (exitCandle && horizonComplete) {
     const pnl = ((exitCandle.c - sig.entry) / sig.entry) * 100 * dir;
     const status: SignalStatus = pnl >= 0.4 ? 'win' : pnl <= -0.4 ? 'loss' : 'neutral';
     return {
@@ -536,9 +549,15 @@ export class MemoryStore {
     candles: Candle[],
     ind: Indicators,
     dec: Decision,
-    regime4h?: Regime4h | null
+    regime4h?: Regime4h | null,
+    provider?: string
   ): Promise<{ lastAction: string; stats: CoinStats }> {
     const mem = await this.coinMem(symbol);
+    // ختم المصدر: يجعل قدم بيانات كل عملة معروفة صراحة (شفافية المصدر)
+    mem.sync = {
+      at: Date.now(),
+      provider: provider ?? lastSourceOf(symbol, MONITOR_INTERVAL) ?? 'unknown',
+    };
     // 1) تقييم الإشارات المفتوحة بالسعر الحالي
     mem.signals = mem.signals.map((s) => evaluateSignalFromCandles(s, candles));
     // 2) تسجيل إشارة جديدة إذا تغيّرت حالة النموذج (مع فترة تهدئة)
