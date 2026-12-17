@@ -1,18 +1,40 @@
 {
   "version": 1,
   "startAt": 1797335719867,
-  "balance": 10000,
-  "positions": [],
-  "trades": [],
+  "balance": 8982.496619411124,
+  "positions": [
+    {
+      "symbol": "TRXUSDT",
+      "side": "SHORT",
+      "entryT": 1797436800000,
+      "entryPrice": 0.2794,
+      "alloc": 998.0551799345692
+    }
+  ],
+  "trades": [
+    {
+      "symbol": "XRPUSDT",
+      "side": "SHORT",
+      "entryT": 1797436800000,
+      "entryPrice": 0.7208,
+      "exitT": 1797465600000,
+      "exitPrice": 0.7336,
+      "grossPct": -1.7448200654307522,
+      "netPct": -1.9448200654307521,
+      "bars": 2,
+      "win": false,
+      "pnlUsd": -19.44820065430752
+    }
+  ],
   "lastFlipT": {
     "BTCUSDT": 1794182400000,
     "ETHUSDT": 1797278400000,
     "BNBUSDT": 1797292800000,
     "SOLUSDT": 1797292800000,
-    "XRPUSDT": 1797076800000,
+    "XRPUSDT": 1797465600000,
     "ADAUSDT": 1797048000000,
     "DOGEUSDT": 1797321600000,
-    "TRXUSDT": 1797105600000
+    "TRXUSDT": 1797436800000
   },
-  "updatedAt": 1797335737736
+  "updatedAt": 1797492855560
 }
