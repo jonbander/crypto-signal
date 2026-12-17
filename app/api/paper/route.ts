@@ -6,10 +6,8 @@
 // PAPER_STATE_TOKEN. بلا رمز يعمل المسار إذا كان المستودع عاماً، ويعيد state: null
 // في الحالات الأخرى — وتبقى الواجهة تعمل بحساب الجهاز كالمعتاد.
 
-import { NextResponse } from 'next/server';
+import { connection, NextResponse } from 'next/server';
 import { parseImportedPaper, type PaperState } from '@/lib/paper';
-
-export const dynamic = 'force-dynamic';
 
 const REPO = process.env.PAPER_STATE_REPO ?? 'jonbander/crypto-signal';
 const BRANCH = process.env.PAPER_STATE_BRANCH ?? 'main';
@@ -17,6 +15,8 @@ const FILE_PATH = process.env.PAPER_STATE_FILE ?? 'data/paper-state.json';
 const TOKEN = process.env.PAPER_STATE_TOKEN ?? '';
 
 export async function GET() {
+  // اتصال حي عند كل طلب — بديل dynamic='force-dynamic' المتوافق مع cacheComponents
+  await connection();
   const fetchedAt = Date.now();
   const url = `https://api.github.com/repos/${REPO}/contents/${FILE_PATH}?ref=${encodeURIComponent(BRANCH)}`;
   const headers: Record<string, string> = { Accept: 'application/vnd.github.raw' };
