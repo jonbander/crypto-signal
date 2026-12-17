@@ -1,12 +1,9 @@
-# تشخيص الشبكة على الـ runner نفسه — يجيب بدقة على ثلاثة أسئلة:
-#   1) أي مصادر السوق متاحة مباشرة قبل الـ VPN؟ (رموز HTTP الحقيقية)
-#   2) هل خطوة VPN Gate نفسها المستخدمة في الدورات تعمل؟
-#   3) هل تنجح دورة جمع كاملة بعدها؟
-# التقرير يُكتب في data/diagnostic-report.md ويُثبّت في المستودع —
-# فتُقرأ النتائج من الملف مباشرة دون حاجة لفتح سجلات Actions.
+# تشخيص الشبكة v2 — نسخة محصّنة: خطوة واحدة ضخمة بوضع bash مجرد (بدون -e)
+# فلا يوقف أي فشل — مهما كان — التقدم نحو كتابة التقرير وتثبيته في المستودع.
+# يجيب بدقة: هوية IP الخارجية، حالة المصادر قبل/بعد الـ VPN، مخرجات connect.sh
+# الفعلية، نتيجة دورة جمع كاملة — كل ذلك في data/diagnostic-report.md.
 #
-# يعمل تلقائياً عند تعديل هذا الملف نفسه فقط (paths) حتى لا يُعاد
-# تشغيله مع كل تثبيت للذاكرة أو التقرير — بالإضافة للتشغيل اليدوي.
+# يعمل تلقائياً عند تعديل هذا الملف نفسه فقط، بالإضافة للتشغيل اليدوي.
 name: network-diagnostic
 
 on:
@@ -25,96 +22,87 @@ concurrency:
 jobs:
   diag:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: فحص المصادر قبل الـ VPN
+      - name: تشخيص كامل + دورة جمع + تثبيت التقرير (محصّن ضد أي فشل)
+        shell: bash {0}
+        timeout-minutes: 14
         run: |
-          for u in \
-            "binance|https://api.binance.com/api/v3/ping" \
-            "binance-vision|https://data-api.binance.vision/api/v3/ping" \
-            "bybit|https://api.bybit.com/v5/market/time"; do
-            name="${u%%|*}"; url="${u#*|}"
-            c=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 12 "$url" 2>/dev/null)
-            case "$c" in ''|*[!0-9]*) c=000 ;; esac
-            echo "$name: HTTP $c"
-          done > /tmp/before.txt
-          trace=$(curl -sS --max-time 8 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | grep -E '^(ip|loc)=' | tr '\n' ' ' || true)
-          echo "runner-exit: ${trace:-?}" >> /tmp/before.txt
-          cat /tmp/before.txt
+          R=data/diagnostic-report.md
+          SOURCES="binance|https://api.binance.com/api/v3/ping
+          binance-vision|https://data-api.binance.vision/api/v3/ping
+          bybit|https://api.bybit.com/v5/market/time"
 
-      # نفس خطوة الدورات المجدولة بالضبط — لكن مع تثبيت نتيجتها في التقرير
-      - name: VPN (نفس خطوة الدورات بالضبط)
-        id: vpn
-        uses: ./.github/actions/setup-vpn
-        continue-on-error: true
-        timeout-minutes: 10
+          check_sources() {
+            echo "$SOURCES" | while IFS='|' read -r name url; do
+              [ -z "$name" ] && continue
+              c=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 12 "$url" 2>/dev/null)
+              rc=$?
+              case "$c" in ''|*[!0-9]*) c="000(rc=$rc)" ;; esac
+              echo "- $name: HTTP $c"
+            done
+            t=$(curl -sS --max-time 8 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | grep -E '^(ip|loc)=' | tr '\n' ' ')
+            echo "- runner-exit: ${t:-؟}"
+          }
 
-      - name: فحص المصادر بعد الـ VPN
-        run: |
-          for u in \
-            "binance|https://api.binance.com/api/v3/ping" \
-            "binance-vision|https://data-api.binance.vision/api/v3/ping" \
-            "bybit|https://api.bybit.com/v5/market/time"; do
-            name="${u%%|*}"; url="${u#*|}"
-            c=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 12 "$url" 2>/dev/null)
-            case "$c" in ''|*[!0-9]*) c=000 ;; esac
-            echo "$name: HTTP $c"
-          done > /tmp/after.txt
-          trace=$(curl -sS --max-time 8 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | grep -E '^(ip|loc)=' | tr '\n' ' ' || true)
-          echo "runner-exit: ${trace:-?}" >> /tmp/after.txt
-          cat /tmp/after.txt
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      # دورة جمع حقيقية كاملة — إن نجحت فهذا إثبات أن المنظومة كلها تعمل
-      - name: دورة جمع كاملة (نفس أمر الدورات المجدولة)
-        id: collect
-        continue-on-error: true
-        run: |
-          set -o pipefail
-          npx -y tsx@4 scripts/collect-memory.ts 2>&1 | tee /tmp/collect.log
-
-      # التقرير يُكتب ويُثبّت في كل الحالات — نجاحاً أم فشلاً
-      - name: كتابة تقرير التشخيص وتثبيته في المستودع
-        if: always()
-        run: |
           {
-            echo "# تقرير تشخيص الشبكة — runner"
+            echo "# تقرير تشخيص الشبكة v2 — runner"
             echo ""
             echo "- الوقت (UTC): $(date -u '+%Y-%m-%d %H:%M:%S')"
+            echo "- node: $(node --version 2>/dev/null) / runner: $RUNNER_OS"
             echo ""
-            echo "## قبل الـ VPN"
-            echo '```'
-            cat /tmp/before.txt 2>/dev/null || echo "(فشل الفحص الأول)"
-            echo '```'
+            echo "## هوية الخروج"
+            echo "- ipify: $(curl -sS --max-time 10 https://api.ipify.org 2>/dev/null || echo '؟')"
+            ii=$(curl -sS --max-time 10 https://ipinfo.io/json 2>/dev/null | head -c 300)
+            echo "- ipinfo: ${ii:-؟}"
             echo ""
-            echo "- نتيجة خطوة الـ VPN: outcome=${{ steps.vpn.outcome }} / conclusion=${{ steps.vpn.conclusion }}"
-            echo ""
-            echo "## بعد الـ VPN"
+            echo "## المصادر قبل الـ VPN"
+          } > "$R"
+          check_sources >> "$R"
+
+          echo "" >> "$R"
+          echo "## VPN — مخرجات connect.sh الفعلية" >> "$R"
+          sudo bash "$GITHUB_WORKSPACE/.github/actions/setup-vpn/connect.sh" > /tmp/vpn.log 2>&1
+          echo "- vpn-exit-code: $?" >> "$R"
+          {
             echo '```'
-            cat /tmp/after.txt 2>/dev/null || echo "(فشل الفحص الثاني)"
+            tail -c 4500 /tmp/vpn.log 2>/dev/null
             echo '```'
-            echo ""
-            echo "## دورة الجمع الكاملة"
-            echo "- outcome=${{ steps.collect.outcome }} / conclusion=${{ steps.collect.conclusion }}"
+          } >> "$R"
+
+          echo "" >> "$R"
+          echo "## المصادر بعد الـ VPN" >> "$R"
+          check_sources >> "$R"
+
+          echo "" >> "$R"
+          echo "## دورة الجمع الكاملة (نفس أمر الدورات المجدولة)" >> "$R"
+          npx -y tsx@4 scripts/collect-memory.ts > /tmp/collect.log 2>&1
+          echo "- collect-exit-code: $?" >> "$R"
+          {
             echo '```'
-            tail -40 /tmp/collect.log 2>/dev/null || echo "(بلا مخرجات)"
+            tail -30 /tmp/collect.log 2>/dev/null
             echo '```'
-          } > data/diagnostic-report.md
-          cat data/diagnostic-report.md
+          } >> "$R"
+
+          # تثبيت التقرير مع إعادة محاولة الدفع 3 مرات
           git config user.name "diag-bot"
           git config user.email "diag-bot@users.noreply.github.com"
-          git pull --rebase --autostash origin main
-          git add data/diagnostic-report.md data/memory.json data/MEMORY.md
+          git add "$R" data/memory.json data/MEMORY.md
           if git diff --cached --quiet; then
             echo "لا تغييرات للتثبيت"
           else
-            git commit -m "diag: تقرير تشخيص الشبكة $(date -u '+%Y-%m-%d %H:%M UTC')"
-            git push
+            git commit -m "diag v2: تقرير تشخيص الشبكة $(date -u '+%Y-%m-%d %H:%M UTC')"
+            for i in 1 2 3; do
+              if git pull --rebase --autostash origin main && git push; then
+                echo "REPORT_PUSHED (attempt $i)"
+                break
+              fi
+              echo "push attempt $i failed — retrying"
+              sleep 15
+            done
           fi
+          echo "REPORT_DONE"
