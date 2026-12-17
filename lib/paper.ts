@@ -1,11 +1,11 @@
 // محرك التداول الورقي — بوابة المال الحقيقي
 //
-// يسجّل كل تغيّر لحالة النموذج المدقق (بوابة الزخم · 4 ساعات) كما لو نُفِّذ فعلياً:
+// يسجل كل تغيّر لحالة النموذج المدقق (بوابة الزخم · 4 ساعات) كما لو نُفّذ فعلياً:
 // الدخول والخروج عند سعر إغلاق شمعة التغيير بالضبط، حتى لو فُتح التطبيق بعد أيام —
 // لأن الواجهة تعيد بناء نقاط تغيّر الحالة من تاريخ الشموع الكامل (flips).
 //
 // قواعد الحساب (مطابقة لمنهجية التحقق في docs/validation-2026-12.md):
-// - 10% من الرصيد لكل مركز (الحد الأقصى النظري 80% مع 8 عملات).
+// - حجم مركز متكيف مع التقلب (4-10% من الرصيد — توازن التقلب، انظر حمايات الخبراء أدناه).
 // - تكلفة تنفيذ 0.20% ذهاباً وإياباً (0.10% لكل جهة).
 // - لا وقف خسارة ثابت: الخروج عند انعكاس الحالة فقط.
 // - القرار عند إغلاق شمعة 4 ساعات فقط.
@@ -17,12 +17,32 @@
 import type { StrategyCoinView } from '../components/types';
 
 export const PAPER_FEES_PCT = 0.2; // ذهاباً وإياباً
-export const PAPER_ALLOC_PCT = 10; // نسبة الرصيد لكل مركز
+export const PAPER_ALLOC_PCT = 10; // نسبة الرصيد لكل مركز عند تقلب وسيط (سقف الحجم)
 export const PAPER_START_BALANCE = 10000; // الرصيد الورقي الابتدائي بالدولار
 export const PAPER_TARGET_WINRATE = 80; // هدف معدل النجاح %
 export const PAPER_GATE_WEEKS = 8; // بوابة أسابيع التداول الورقي قبل المال الحقيقي
 export const PAPER_MIN_SAMPLES = 5; // أدنى عدد صفقات لاعتماد إحصاء عملة
 export const PAPER_STORAGE_KEY = 'signal-paper-v1';
+
+// ---------- حمايات الخبراء (مستوحاة من منظومة Protections في freqtrade) ----------
+// الفكرة: النموذج المدقق يحدد *متى يدخل ويخرج*، والحمايات تحدد *متى لا يُسمح بدخول جديد*.
+// لا حماية تلمس الخروج أو تعيد بناء الصفقات السابقة — فقياس النموذج يبقى نزيهًا كما تم اختباره.
+
+/** إيقاف المراكز الجديدة عندما يهبط إجمالي الحساب عن قمته بهذه النسبة (MaxDrawdown) */
+export const PROTECT_MAX_DRAWDOWN_PCT = 15;
+/** استئناف المراكز الجديدة بعد تعافي الهبوط إلى دون هذه النسبة */
+export const PROTECT_RESUME_DRAWDOWN_PCT = 10;
+/** حارس الخسائر المتتالية: هذا العدد من الخسائر المتتالية على عملة يعطلها مؤقتاً (StoplossGuard) */
+export const PROTECT_LOSS_STREAK = 2;
+/** مدة تعطيل العملة بعد الخسائر المتتالية (ساعات) */
+export const PROTECT_LOSS_STREAK_HOURS = 24;
+/** تهدئة إعادة الدخول على العملة نفسها بعد إغلاق صفقة (ساعات — CooldownPeriod) */
+export const PROTECT_REENTRY_COOLDOWN_HOURS = 8;
+/** حجم المركز المستهدف كنسبة من الرصيد عند تقلب عند وسيطه */
+export const ALLOC_TARGET_PCT = 10;
+/** حدّا تكيّف حجم المركز — حجم أصغر في التقلب العالي وأكبر في الهادئ (توازن التقلب) */
+export const ALLOC_MIN_PCT = 4;
+export const ALLOC_MAX_PCT = 10;
 
 export type PaperSide = 'LONG' | 'SHORT';
 
@@ -81,12 +101,16 @@ export interface PaperState {
   positions: PaperPosition[];
   trades: PaperTrade[];
   lastFlipT: Record<string, number>; // آخر نقطة تغيير معالَجة لكل عملة
+  /** قمة إجمالي الحساب (رصيد + مراكز) — أساس حماية أقصى تراجع. اختيارية لالتوافق مع الملفات القديمة */
+  equityPeak?: number;
+  /** حالة تعليق المراكز الجديدة (حماية أقصى تراجع). اختيارية لالتوافق مع الملفات القديمة */
+  halted?: boolean;
   updatedAt: number;
 }
 
 export interface PaperSyncEvent {
   symbol: string;
-  kind: 'open' | 'close' | 'approx-close';
+  kind: 'open' | 'close' | 'approx-close' | 'block';
   text: string;
 }
 
@@ -192,6 +216,58 @@ export function reconcilePaper(
   };
   const events: PaperSyncEvent[] = [];
 
+  // إجمالي الحساب (equity) = الرصيد غير المستثمر + قيمة المراكز المفتوحة
+  const equityNow = () =>
+    state.balance + state.positions.reduce((a, p) => a + p.alloc, 0);
+
+  // قمة الحساب: ملفات قديمة بلا الحقل تبدأ من الأعلى بين الإجمالي الحالي ورأس المال الابتدائي
+  if (state.equityPeak === undefined || !isFinite(state.equityPeak)) {
+    state.equityPeak = Math.max(equityNow(), PAPER_START_BALANCE);
+  }
+
+  /**
+   * حماية أقصى تراجع بترجيح صريح (كما في MaxDrawdown Protection):
+   * عند هبوط الحساب >= 15% عن قمته تُعلّق المراكز الجديدة، ولا تُستأنف إلا
+   * بعد التعافي إلى <= 10% — حتى لا يتنقل الحساب بين حالتي حجب/سماح حول العتبة نفسها.
+   */
+  const drawdownBlock = (): string | null => {
+    const eq = equityNow();
+    const peak = state.equityPeak ?? eq;
+    if (peak <= 0) return null;
+    const dd = ((peak - eq) / peak) * 100;
+    if (state.halted) {
+      if (dd <= PROTECT_RESUME_DRAWDOWN_PCT) {
+        state.halted = false;
+        events.push({
+          symbol: '*',
+          kind: 'block',
+          text: `استئناف المراكز الجديدة: تعافى الحساب إلى ${dd.toFixed(1)}% دون عتبة الاستئناف`,
+        });
+        return null;
+      }
+      return `حماية التراجع نشطة: الحساب ${dd.toFixed(1)}% تحت قمته — مراكز جديدة معلّقة حتى التعافي دون ${PROTECT_RESUME_DRAWDOWN_PCT}%`;
+    }
+    if (dd >= PROTECT_MAX_DRAWDOWN_PCT) {
+      state.halted = true;
+      return `حماية التراجع: الحساب ${dd.toFixed(1)}% تحت قمته — تفعيل تعليق المراكز الجديدة حتى التعافي دون ${PROTECT_RESUME_DRAWDOWN_PCT}%`;
+    }
+    return null;
+  };
+
+  /** سلسلة خسائر متتالية على عملة + لحظة آخر خسارة فيها */
+  const lossStreakOf = (symbol: string, atT: number): { streak: number; lastLossT: number } => {
+    let streak = 0;
+    let lastLossT = 0;
+    for (let i = state.trades.length - 1; i >= 0; i--) {
+      const t = state.trades[i];
+      if (t.symbol !== symbol) continue;
+      if (t.win) break;
+      streak++;
+      lastLossT = Math.max(lastLossT, t.exitT);
+    }
+    return { streak, lastLossT };
+  };
+
   const closeAt = (sym: string, price: number, exitT: number, approx: boolean) => {
     const idx = state.positions.findIndex((p) => p.symbol === sym);
     if (idx === -1) return;
@@ -215,6 +291,8 @@ export function reconcilePaper(
       ...(approx ? { approx: true } : {}),
     });
     state.positions.splice(idx, 1);
+    // القمة تتحرك صعوداً فقط — لا تُخفض بعد خسارة
+    state.equityPeak = Math.max(state.equityPeak ?? 0, equityNow());
     events.push({
       symbol: sym,
       kind: approx ? 'approx-close' : 'close',
@@ -226,14 +304,53 @@ export function reconcilePaper(
 
   const openAt = (c: StrategyCoinView, side: PaperSide, price: number, t: number) => {
     if (state.positions.some((p) => p.symbol === c.symbol)) return;
-    const alloc = (state.balance * PAPER_ALLOC_PCT) / 100;
+
+    // --- الحمايات (تقيّد الدخول الجديد فقط ولا تلمس الخروج إطلاقاً) ---
+    const dd = drawdownBlock();
+    if (dd) {
+      events.push({ symbol: c.symbol, kind: 'block', text: `حجب دخول ${c.symbol.replace('USDT', '')}: ${dd}` });
+      return;
+    }
+    const { streak, lastLossT } = lossStreakOf(c.symbol, t);
+    if (streak >= PROTECT_LOSS_STREAK && t - lastLossT < PROTECT_LOSS_STREAK_HOURS * 3_600_000) {
+      events.push({
+        symbol: c.symbol,
+        kind: 'block',
+        text: `حجب دخول ${c.symbol.replace('USDT', '')}: ${streak} خسائر متتالية — تعطيل مؤقت ${PROTECT_LOSS_STREAK_HOURS} ساعة (حارس الخسائر)`,
+      });
+      return;
+    }
+    const lastClose = [...state.trades].reverse().find((tr) => tr.symbol === c.symbol);
+    if (
+      lastClose &&
+      t - lastClose.exitT < PROTECT_REENTRY_COOLDOWN_HOURS * 3_600_000
+    ) {
+      events.push({
+        symbol: c.symbol,
+        kind: 'block',
+        text: `حجب دخول ${c.symbol.replace('USDT', '')}: تهدئة إعادة الدخول ${PROTECT_REENTRY_COOLDOWN_HOURS} ساعة بعد آخر إغلاق`,
+      });
+      return;
+    }
+
+    // --- حجم المركز بتوازن التقلب: نفس المخاطرة النقدية مهما تقلب العملة ---
+    // نسبة = الهدف × (وسيط التقلب / التقلب الحالي) مقيّدة بحد أدنى وأعلى —
+    // تقلب مضاعف → حجم نصف؛ تقلب هادئ → الحجم الأقصى. بلا قياس تقلب صالح يُستخدم الحجم الافتراضي.
+    let allocPct = PAPER_ALLOC_PCT;
+    if (isFinite(c.atrPct) && c.atrPct > 0 && isFinite(c.atrMedianPct) && c.atrMedianPct > 0) {
+      allocPct = Math.min(
+        ALLOC_MAX_PCT,
+        Math.max(ALLOC_MIN_PCT, ALLOC_TARGET_PCT * (c.atrMedianPct / c.atrPct))
+      );
+    }
+    const alloc = (state.balance * allocPct) / 100;
     if (alloc < 10) return; // رصيد متبقٍ غير كافٍ لمركز جديد
     state.balance -= alloc;
     state.positions.push({ symbol: c.symbol, side, entryT: t, entryPrice: price, alloc });
     events.push({
       symbol: c.symbol,
       kind: 'open',
-      text: `فتح ${sideAr(side)} ${c.symbol.replace('USDT', '')} عند ${price.toPrecision(6)}`,
+      text: `فتح ${sideAr(side)} ${c.symbol.replace('USDT', '')} عند ${price.toPrecision(6)} · حجم ${allocPct.toFixed(1)}% ($${alloc.toFixed(0)})`,
     });
   };
 
