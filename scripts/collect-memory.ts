@@ -2,17 +2,18 @@
 // ولا يحتاج فتح التطبيق إطلاقاً.
 //
 // سياسة البيانات الصارمة: قيم حقيقية مغلقة من Binance فقط. getKlines ترمي خطأ
-// (BINANCE_UNAVAILABLE) عند تعذر الاتصال ولا تولَّد شموع افتراضية أبداً — فتفشل
-// الدورة صراحة ولا تُحدَّث الذاكرة إلا من قيم حقيقية.
+// (BINANCE_UNAVAILABLE) عند تعذر الاتصال ولا تولّد شموع افتراضية أبداً — فتفشل
+// الدورة صراحة ولا تُحدّث الذاكرة إلا من قيم حقيقية.
 //
 // كل دورة:
 // 1) جلب شموع بيتكوين (مرجع عدوى السوق لمصنف الهبوط) — فشلها يوقف الدورة كاملة
+// 1ب) نظام 4 ساعات من النموذج المدقق — مزود بوابة الاتجاه الأعلى (قياس دائم، حجب اختياري REGIME_GATE=on)
 // 2) تحميل الذاكرة من data/memory.json في المستودع
 //    — وإن كانت فارغة (بعد تصفير) تُبنى من الصفر من تاريخ شموع حقيقية فقط
 // 3) لكل عملة: جلب شموع حقيقية + قرار النموذج + تقييم المفتوح وتسجيل الجديد
 //    (فشل عملة يُتجاوز دون أي بديل افتراضي)
 // 4) كتابة data/memory.json (الذاكرة الخام مع بطاقة ارتباط النموذج)
-//    + data/MEMORY.md (السجل المقروء المرتبط بالنموذج)
+//    + data/MEMORY.md (السجل المقروء المرتبط بالنموذج مع جدولي المعايرة)
 // 5) يثبّت سير العمل الملفين — فيصبح سجل التثبيتات هو التاريخ الكامل للذاكرة
 
 import { writeFileSync } from 'node:fs';
@@ -21,7 +22,9 @@ import { getKlines } from '../lib/binance';
 import { computeAll } from '../lib/indicators';
 import { decideAt, BUY_TH } from '../lib/engine';
 import { learningProfileFor } from '../lib/learning';
-import { MemoryStore } from '../lib/memory';
+import { computeValidatedState, get4hHistory } from '../lib/strategy';
+import { regimeAt, type Regime4h } from '../lib/regime';
+import { MemoryStore, REGIME_GATE_ENABLED } from '../lib/memory';
 
 async function main() {
   const started = Date.now();
@@ -33,6 +36,27 @@ async function main() {
     btcN > 6 && btcCandles[btcN - 7].c > 0
       ? ((btcCandles[btcN - 1].c - btcCandles[btcN - 7].c) / btcCandles[btcN - 7].c) * 100
       : undefined;
+
+  // 1ب) نظام 4 ساعات من النموذج المدقق — بوابة الاتجاه الأعلى لمحرك 15 دقيقة.
+  //     أفضل جهد: فشل حساب نظام عملة ما يعطّل البوابة لها فقط (قرار المحرك دون حكم
+  //     نظام يطابق السلوك القديم حرفياً) — لا تتوقف الدورة بسبب هذه البوابة أبداً.
+  const regimes = new Map<string, (t: number) => Regime4h | undefined>();
+  await Promise.all(
+    COINS.map(async (coin) => {
+      try {
+        const { candles, source } = await get4hHistory(coin);
+        if (source === 'none' || candles.length === 0) return;
+        const st = computeValidatedState(coin, candles);
+        if (!st.ready) return;
+        const flips = st.flips;
+        regimes.set(coin.symbol, (t) => regimeAt(flips, t));
+        console.log(`[نظام4س] ${coin.symbol}: ${st.side} — ${flips.length} نقطة تغيّر في النافذة`);
+      } catch (e) {
+        console.warn(`[نظام4س] ${coin.symbol}: تعطيل البوابة لهذه الدورة (${e instanceof Error ? e.message : String(e)})`);
+      }
+    })
+  );
+  MemoryStore.setRegimeProvider((symbol, t) => regimes.get(symbol)?.(t));
 
   // 2) الذاكرة المرجعية من المستودع — وإن كانت فارغة (بعد تصفير) تُبنى من الصفر
   //    من تاريخ شموع حقيقية فقط (500 شمعة لكل عملة) قبل التحديث اللحظي
@@ -47,6 +71,7 @@ async function main() {
   const actions: Record<string, number> = {};
   const skipped: string[] = [];
   let collected = 0;
+  let regimeBlocked = 0;
   for (const coin of COINS) {
     try {
       const candles =
@@ -55,11 +80,16 @@ async function main() {
       const indicators = computeAll(candles);
       const signals = await MemoryStore.rawSignals(coin.symbol);
       const profile = learningProfileFor(coin.symbol, signals, true);
+      const regimeOf = regimes.get(coin.symbol) ?? null;
+      const regime4h = regimeOf ? (regimeOf(candles[candles.length - 1].t) ?? null) : null;
       const decision = decideAt(indicators, candles.length - 1, BUY_TH, {
         mult: profile.adopted ? profile.multipliers : null,
         btcDropPct: coin.symbol === 'BTCUSDT' ? undefined : btcDropPct,
+        // الحجب الفعلي فقط عند تفعيل البوابة صراحة — القياس يجري دائماً
+        regime4h: REGIME_GATE_ENABLED ? regime4h : null,
       });
-      await MemoryStore.updateCoin(coin.symbol, candles, indicators, decision);
+      if (decision.regimeGuard) regimeBlocked++;
+      await MemoryStore.updateCoin(coin.symbol, candles, indicators, decision, regime4h);
       actions[decision.action] = (actions[decision.action] ?? 0) + 1;
       collected++;
     } catch (e) {
@@ -69,7 +99,7 @@ async function main() {
     }
   }
   if (collected === 0) {
-    throw new Error('فشل جلب بيانات حقيقية لكل العملات — لن تُحدَّث الذاكرة في هذه الدورة');
+    throw new Error('فشل جلب بيانات حقيقية لكل العملات — لن تُحدّث الذاكرة في هذه الدورة');
   }
 
   // 4+5) الحفظ الفوري ثم توليد السجل المقروء المرتبط بالنموذج
@@ -85,6 +115,9 @@ async function main() {
       collected,
       skipped,
       actions,
+      regimeGateBlocked: regimeBlocked,
+      regimesActive: regimes.size,
+      regimeGate: REGIME_GATE_ENABLED ? 'on' : 'off',
       total: stats.total,
       wins: stats.wins,
       losses: stats.losses,
