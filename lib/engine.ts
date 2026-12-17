@@ -1,6 +1,8 @@
 import type { Indicators } from './indicators';
 import { classifyMarket, type DropContext } from './context';
 import { BASE_WEIGHTS, type Multipliers, type WeightKey } from './learning';
+import type { Regime4h } from './regime';
+import { regimeAr } from './regime';
 
 export type Verdict = 'BUY' | 'SELL' | 'WAIT';
 
@@ -26,6 +28,8 @@ export interface DecideOpts {
   mult?: Multipliers | null;
   /** تغير بيتكوين الأخير % — عدوى السوق لمصنف الهبوط */
   btcDropPct?: number;
+  /** نظام 4 ساعات من النموذج المدقق — بوابة الاتجاه الأعلى (undefined = لا حكم، تعطيل البوابة) */
+  regime4h?: Regime4h | null;
 }
 
 export interface Decision {
@@ -40,6 +44,8 @@ export interface Decision {
   atr: number;
   ctx: DropContext | null; // سياق الهبوط: فرصة أم انهيار
   weightsUsed: 'base' | 'learned'; // هل استخدم القرار أوزاناً متعلمة؟
+  regime: Regime4h | null; // نظام 4 ساعات لحظة القرار (null = لم يتوفر حكم)
+  regimeGuard: string | null; // حارس الاتجاه الأعلى
 }
 
 export const BUY_TH = 0.3; // عتبة إصدار توصية
@@ -276,6 +282,22 @@ export function decideAt(
     action = 'WAIT';
   }
 
+  // حارس الاتجاه الأعلى: إشارات 15 دقيقة لا تقاتل نظام 4 ساعات.
+  // (فكرة «الأطر المعلوماتية» المجرّبة في المشاريع المفتوحة الرصيدة: قرار الإطار
+  // الأدنى يُقيَّد باتجاه الإطار الأعلى — والنموذج المدقق هنا أثبت أن الربح
+  // يأتي من التداول مع النظام لا ضده). الاستثناء الوحيد: درجة استثنائية >= 0.6
+  // تعبر البوابة — تصحيح قوي جداً داخل نظام هابط قد يكون فرصة خروج لا دخول.
+  const regime = opts.regime4h ?? null;
+  let regimeGuard: string | null = null;
+  if (!guard && regime) {
+    if (action === 'BUY' && regime === 'SHORT' && score < 0.6) {
+      regimeGuard = `نظام 4 ساعات هابط — شراء عكس الاتجاه الأعلى محجوب (الدرجة ${f2(score)} دون عتبة الاستثناء)`;
+    } else if (action === 'SELL' && regime === 'LONG' && score > -0.6) {
+      regimeGuard = `نظام 4 ساعات صاعد — بيع عكس الاتجاه الأعلى محجوب (الدرجة ${f2(score)} دون عتبة الاستثناء)`;
+    }
+  }
+  if (regimeGuard) action = 'WAIT';
+
   // نسبة اتفاق المؤشرات مع الاتجاه
   const dirSign = action === 'BUY' ? 1 : action === 'SELL' ? -1 : 0;
   let agreeW = 0;
@@ -294,6 +316,10 @@ export function decideAt(
   let confidence = Math.round(30 + 65 * clamp(Math.abs(score) / 0.75, 0, 1));
   if (action === 'BUY' && ctx.verdict === 'opportunity') {
     confidence = Math.min(95, confidence + 6);
+  }
+  // علاوة توافق مع نظام 4 ساعات: إشارة مع الاتجاه الأعلى تاريخياً أدنى خطورة
+  if ((action === 'BUY' && regime === 'LONG') || (action === 'SELL' && regime === 'SHORT')) {
+    confidence = Math.min(95, confidence + 4);
   }
 
   // الأسباب: أقوى العوامل المساهمة + سياق الهبوط
@@ -321,6 +347,10 @@ export function decideAt(
   } else if (action === 'WAIT' && knife) {
     reasons.push(`سياق الهبوط: ${ctx.label} — ${ctx.reasons[0] ?? ''}`);
   }
+  if (regimeGuard) reasons.push(regimeGuard);
+  if (regime && action !== 'WAIT') {
+    reasons.push(`نظام 4 ساعات: ${regimeAr(regime)} — الإشارة متوافقة مع الاتجاه الأعلى`);
+  }
 
   // المستويات عند إصدار توصية فعلية (هدف ووقف متناظران بمقدار التقلب الحقيقي)
   let levels: Levels | null = null;
@@ -344,6 +374,8 @@ export function decideAt(
     atr: atrV,
     ctx,
     weightsUsed,
+    regime,
+    regimeGuard,
   };
 }
 
