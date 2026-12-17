@@ -11,17 +11,18 @@ import {
   ADOPT_MARGIN,
 } from './learning';
 import { STRATEGY_VALIDATION } from './strategy';
+import type { Regime4h } from './regime';
 import { getKlines } from './binance';
 import { COINS, coinDecimals } from './coins';
 
 /**
  * الذاكرة المتراكمة للنموذج:
- * - كل إشارة شراء/بيع تُسجَّل لحظة صدورها (دخول / هدف / وقف / ثقة)
- * - مع كل إشارة تُخزَّن «لقطة» درجات المؤشرات الست لحظة القرار (factors)
+ * - كل إشارة شراء/بيع تُسجّل لحظة صدورها (دخول / هدف / وقف / ثقة)
+ * - مع كل إشارة تُخزّن «لقطة» درجات المؤشرات الست لحظة القرار (factors)
  *   وسياق الهبوط لحظتها (فرصة أم انهيار) — وهي مادة حلقة التدريب الذاتي
- * - تُقيَّم الإشارة لاحقاً من حركة السعر الفعلية على مدى 8 شموع (ساعتان على إطار 15 دقيقة)
+ * - تُقيّم الإشارة لاحقاً من حركة السعر الفعلية على مدى 8 شموع (ساعتان على إطار 15 دقيقة)
  *   مع قياس أقصى ارتفاع favorable وأقصى هبوط adverse خلال الأفق (MFE/MAE)
- * - تصنيف سياق الهبوط نفسه يُقيَّم: هل «فرصة صحية» ارتدت فعلاً؟ هل «انهيار» استمر؟ (dropOk)
+ * - تصنيف سياق الهبوط نفسه يُقيّم: هل «فرصة صحية» ارتدت فعلاً؟ هل «انهيار» استمر؟ (dropOk)
  * - دقة العملة = نسبة الإشارات الصحيحة -> تُحوّل إلى درجة ثقة (trust)
  */
 
@@ -55,6 +56,63 @@ export interface MemSignal {
   mfe?: number; // أقصى حركة مؤيدة % خلال الأفق
   mae?: number; // أقصى حركة معاكسة % خلال الأفق
   dropOk?: boolean; // هل صدق تصنيف سياق الهبوط بعد الحسم؟
+  regime4h?: Regime4h; // نظام 4 ساعات لحظة الإصدار (بوابة الاتجاه الأعلى)
+}
+
+/** دلو معايرة الثقة: نطاق ثقة معلنة مقابل دقتها الفعلية */
+export interface CalibBucket {
+  label: string;
+  n: number;
+  acc: number | null;
+}
+
+export interface RegimeGroupAcc {
+  n: number;
+  acc: number | null;
+}
+
+/** نطاقات المعايرة — ثابتة للجميع لتكون المقارنة عبر الزمن موثوقة */
+const CALIB_BUCKETS = [
+  { label: 'أقل من 50', lo: 0, hi: 50 },
+  { label: '50–70', lo: 50, hi: 70 },
+  { label: '70–85', lo: 70, hi: 85 },
+  { label: '85 فأكثر', lo: 85, hi: 1000 },
+] as const;
+
+/**
+ * معايرة الثقة (فكرة meta-labeling في أدبيات التعلم الآلي المالي):
+ * الثقة المعلنة بلا رصد لدقتها الفعلية مجرد رقم — الخبير يقيس هل نطاق 85%
+ * يصدق فعلاً أكثر من نطاق 55%؟ هذه الدالة تجيب، وتغذي جدول المعايرة في MEMORY.md
+ * وستستخدم لاحقاً لتعديل عتبات الدخول لكل نطاق إذا كشف التحيز.
+ */
+function calibrationOf(signals: MemSignal[]): CalibBucket[] {
+  return CALIB_BUCKETS.map((b) => {
+    const inB = signals.filter(
+      (s) => (s.status === 'win' || s.status === 'loss') && s.conf >= b.lo && s.conf < b.hi
+    );
+    const wins = inB.filter((s) => s.status === 'win').length;
+    return { label: b.label, n: inB.length, acc: inB.length >= 3 ? wins / inB.length : null };
+  });
+}
+
+/** دقة الإشارات حسب توافقها مع نظام 4 ساعات (مع الاتجاه / عكسه / بلا حكم) */
+function regimeAccOf(signals: MemSignal[]): {
+  aligned: RegimeGroupAcc;
+  counter: RegimeGroupAcc;
+  none: RegimeGroupAcc;
+} {
+  const grp = (mode: 'aligned' | 'counter' | 'none'): RegimeGroupAcc => {
+    const inG = signals.filter((s) => {
+      if (s.status !== 'win' && s.status !== 'loss') return false;
+      const r = s.regime4h;
+      if (!r || r === 'FLAT') return mode === 'none';
+      const aligned = (s.action === 'BUY' && r === 'LONG') || (s.action === 'SELL' && r === 'SHORT');
+      return mode === 'aligned' ? aligned : !aligned;
+    });
+    const wins = inG.filter((s) => s.status === 'win').length;
+    return { n: inG.length, acc: inG.length >= 3 ? wins / inG.length : null };
+  };
+  return { aligned: grp('aligned'), counter: grp('counter'), none: grp('none') };
 }
 
 export interface CoinMemory {
@@ -104,11 +162,24 @@ const INTERVAL_MS_15 = 900_000; // 15 دقيقة
 const COOLDOWN_MS = 3 * INTERVAL_MS_15; // تهدئة بين الإشارات (45 دقيقة)
 
 /**
+ * بوابة نظام 4 ساعات — افتراضياً معطلة (قياس فقط).
+ * اختبار أ/ب على شموع حقيقية (scripts/eval-engine.ts) أظهر أن إشارات عكس
+ * الاتجاه كانت رابحة في النافذة الأخيرة، فالقرار المنهجي: لا تُفعّل بوابة
+ * لم تُقس أفضل — تُسجّل لقطة النظام مع كل إشارة دائماً لتتراكم الأدلة،
+ * وتُفعّل الحجب الفعلي فقط عند ضبط REGIME_GATE=on وإذا أثبتت النافذة الأطول فائدة.
+ */
+export const REGIME_GATE_ENABLED = process.env.REGIME_GATE === 'on';
+
+/**
  * بطاقة ارتباط الذاكرة بالنموذج — مشتقة من ثوابت المحرك نفسه لا من قيم منقولة يدوياً،
  * فأي تعديل مستقبلي على المحرك ينعكس هنا تلقائياً ويُحفظ داخل memory.json وMEMORY.md.
  */
 const MODEL_META: MemoryModelMeta = {
-  engine: 'محرك التوصيات — ستة مؤشرات موزونة (decideAt)',
+  engine:
+    'محرك التوصيات — ستة مؤشرات موزونة (decideAt)' +
+    (REGIME_GATE_ENABLED
+      ? ' + بوابة نظام 4 ساعات مفعّلة (REGIME_GATE=on)'
+      : ' + بوابة نظام 4 ساعات قياس فقط — معطلة الحجب (REGIME_GATE=off)'),
   factors: 'RSI · MACD · EMA9/EMA21 · متوسط 50 · بولينجر · زخم 10 شموع',
   threshold: BUY_TH,
   horizonBars: HORIZON,
@@ -133,6 +204,14 @@ let data: MemoryFile | undefined;
 let bootstrapping: Promise<void> | null = null;
 let lastSave = 0;
 let saveQueued: Promise<void> | null = null;
+
+/**
+ * مزود نظام 4 ساعات — يضبطه مجمع الذاكرة قبل التهيئة (من نقاط تغيّر النموذج المدقق).
+ * يعيد الحالة السارية على 4 ساعات عند اللحظة t، أو undefined إذا لا حكم متاح —
+ * وعندها تعمل البوابة معطلة ولا يتغير سلوك المحرك إطلاقاً (تدهور رقيق بلا مخاطرة).
+ */
+type RegimeProvider = (symbol: string, t: number) => Regime4h | undefined;
+let regimeProvider: RegimeProvider | null = null;
 
 async function persist(force = false) {
   if (!data) return;
@@ -168,7 +247,7 @@ function dropOkOf(sig: MemSignal, favorable: boolean): boolean | undefined {
   return collapse ? (buys ? !favorable : favorable) : buys ? favorable : !favorable;
 }
 
-function evaluateSignalFromCandles(sig: MemSignal, candles: Candle[]): MemSignal {
+export function evaluateSignalFromCandles(sig: MemSignal, candles: Candle[]): MemSignal {
   if (sig.status !== 'open') return sig;
   const horizonEnd = sig.time + HORIZON * INTERVAL_MS_15;
   const dir = sig.action === 'BUY' ? 1 : -1;
@@ -274,6 +353,8 @@ interface CoinStats {
   profitFactor: number | null;
   expectancy: number | null;
   drop: DropStats;
+  calib: CalibBucket[];
+  regime: { aligned: RegimeGroupAcc; counter: RegimeGroupAcc; none: RegimeGroupAcc };
 }
 
 function statsOfCoin(mem: CoinMemory): CoinStats {
@@ -298,7 +379,21 @@ function statsOfCoin(mem: CoinMemory): CoinStats {
     collTotal: coll.length,
     collOk: coll.filter((s) => s.dropOk === true).length,
   };
-  return { total, open, wins, losses, neutral, decided, accuracy, trust, profitFactor, expectancy, drop };
+  return {
+    total,
+    open,
+    wins,
+    losses,
+    neutral,
+    decided,
+    accuracy,
+    trust,
+    profitFactor,
+    expectancy,
+    drop,
+    calib: calibrationOf(mem.signals),
+    regime: regimeAccOf(mem.signals),
+  };
 }
 
 /** لقطة درجات المؤشرات لحظة القرار (مادة التدريب الذاتي) */
@@ -329,6 +424,11 @@ function btcDropAt(map: Map<number, number> | undefined, t: number): number | un
 }
 
 export class MemoryStore {
+  /** ضبط مزود نظام 4 ساعات قبل التهيئة (استدعاء واحد من مجمع الذاكرة) */
+  static setRegimeProvider(p: RegimeProvider | null) {
+    regimeProvider = p;
+  }
+
   /** تحميل الذاكرة، وإنشاءها أول مرة عبر مسح تاريخ 500 شمعة لكل عملة */
   static async ready(): Promise<MemoryFile> {
     if (!data) {
@@ -390,7 +490,11 @@ export class MemoryStore {
     let lastSigTime = 0;
     for (let i = 80; i < candles.length; i++) {
       const btcDropPct = btcDropAt(btcMap, candles[i].t);
-      const dec = decideAt(ind, i, BUY_TH, { btcDropPct });
+      const regime4h = regimeProvider ? (regimeProvider(symbol, candles[i].t) ?? null) : null;
+      const dec = decideAt(ind, i, BUY_TH, {
+        btcDropPct,
+        regime4h: REGIME_GATE_ENABLED ? regime4h : null,
+      });
       if (
         dec.action !== 'WAIT' &&
         dec.action !== lastAction &&
@@ -410,6 +514,7 @@ export class MemoryStore {
           reason: dec.reasons.find((r) => !r.startsWith('تقلب')) ?? '',
           factors: factorsSnap(dec),
           ctx: ctxSnap(dec),
+          ...(regime4h ? { regime4h } : {}), // لقطة النظام تُسجل دائماً — القياس مستقل عن الحجب
         };
         mem.signals.push(evaluateSignalFromCandles(sig, candles));
         lastSigTime = candles[i].t;
@@ -430,7 +535,8 @@ export class MemoryStore {
     symbol: string,
     candles: Candle[],
     ind: Indicators,
-    dec: Decision
+    dec: Decision,
+    regime4h?: Regime4h | null
   ): Promise<{ lastAction: string; stats: CoinStats }> {
     const mem = await this.coinMem(symbol);
     // 1) تقييم الإشارات المفتوحة بالسعر الحالي
@@ -458,6 +564,8 @@ export class MemoryStore {
         reason: dec.reasons.find((r) => !r.startsWith('تقلب')) ?? '',
         factors: factorsSnap(dec),
         ctx: ctxSnap(dec),
+        // لقطة النظام: من المزود صراحة أو من القرار — تُسجل دائماً حتى مع الحجب معطل
+        ...((regime4h ?? dec.regime) ? { regime4h: (regime4h ?? dec.regime)! } : {}),
       };
       // إزالة إشارة قديمة بنفس الطابع الزمني (تفادي التكرار)
       mem.signals = mem.signals.filter((s) => s.id !== sig.id);
@@ -516,6 +624,16 @@ export class MemoryStore {
     let pnlN = 0;
     const drop: DropStats = { oppTotal: 0, oppOk: 0, collTotal: 0, collOk: 0 };
     const perCoin: Array<{ symbol: string; stats: CoinStats }> = [];
+    // تجميع معايرة الثقة ودقة التوافق مع نظام 4 ساعات عبر كل العملات
+    const calibN = CALIB_BUCKETS.map(() => 0);
+    const calibW = CALIB_BUCKETS.map(() => 0);
+    const reg = { aligned: { n: 0, w: 0 }, counter: { n: 0, w: 0 }, none: { n: 0, w: 0 } };
+    const bucketIdxOf = (conf: number) => {
+      for (let i = 0; i < CALIB_BUCKETS.length; i++) {
+        if (conf >= CALIB_BUCKETS[i].lo && conf < CALIB_BUCKETS[i].hi) return i;
+      }
+      return -1;
+    };
     for (const coin of COINS) {
       const mem = data!.coins[coin.symbol];
       if (!mem) continue;
@@ -531,6 +649,22 @@ export class MemoryStore {
         pnlN++;
         if (s.status === 'win') sumWin += s.pnlPct;
         if (s.status === 'loss') sumLoss += Math.abs(s.pnlPct);
+        // معايرة الثقة: المحسومة فقط (win/loss)
+        if (s.status === 'win' || s.status === 'loss') {
+          const bi = bucketIdxOf(s.conf);
+          if (bi >= 0) {
+            calibN[bi]++;
+            if (s.status === 'win') calibW[bi]++;
+          }
+          const r = s.regime4h;
+          const g = !r || r === 'FLAT'
+            ? reg.none
+            : (s.action === 'BUY' && r === 'LONG') || (s.action === 'SELL' && r === 'SHORT')
+              ? reg.aligned
+              : reg.counter;
+          g.n++;
+          if (s.status === 'win') g.w++;
+        }
       }
       drop.oppTotal += st.drop.oppTotal;
       drop.oppOk += st.drop.oppOk;
@@ -542,7 +676,32 @@ export class MemoryStore {
     const accuracy = decided > 0 ? wins / decided : null;
     const profitFactor = sumLoss > 0 ? r2(sumWin / sumLoss) : null;
     const expectancy = pnlN > 0 ? r3(pnlSum / pnlN) : null;
-    return { wins, losses, neutral, open, total, decided, accuracy, profitFactor, expectancy, drop, perCoin, updatedAt: data!.updatedAt };
+    const calib: CalibBucket[] = CALIB_BUCKETS.map((b, i) => ({
+      label: b.label,
+      n: calibN[i],
+      acc: calibN[i] >= 3 ? calibW[i] / calibN[i] : null,
+    }));
+    const regimeAgg = {
+      aligned: { n: reg.aligned.n, acc: reg.aligned.n >= 3 ? reg.aligned.w / reg.aligned.n : null },
+      counter: { n: reg.counter.n, acc: reg.counter.n >= 3 ? reg.counter.w / reg.counter.n : null },
+      none: { n: reg.none.n, acc: reg.none.n >= 3 ? reg.none.w / reg.none.n : null },
+    };
+    return {
+      wins,
+      losses,
+      neutral,
+      open,
+      total,
+      decided,
+      accuracy,
+      profitFactor,
+      expectancy,
+      drop,
+      calib,
+      regime: regimeAgg,
+      perCoin,
+      updatedAt: data!.updatedAt,
+    };
   }
 
   static async allRecentSignals(count = 20) {
@@ -561,7 +720,7 @@ export class MemoryStore {
   }
 
   /**
-   * السجل المقروء للذاكرة (data/MEMORY.md) — يُولَّد في كل دورة تجميع ويُثبَّت على GitHub
+   * السجل المقروء للذاكرة (data/MEMORY.md) — يُولّد في كل دورة تجميع ويُثبّت على GitHub
    * بجانب الذاكرة الخام: ملف واضح يوثق ارتباطه بالنموذج وإحصاءاته الحية من قيم حقيقية.
    */
   static async memoryMarkdown(): Promise<string> {
@@ -581,8 +740,8 @@ export class MemoryStore {
     L.push('# ذاكرة النموذج المتراكمة — crypto-signal');
     L.push('');
     L.push(
-      '> هذا الملف هو الوجهة المقروءة للذاكرة الخام `data/memory.json`. يُولَّد تلقائياً في كل',
-      '> دورة تجميع (كل 15 دقيقة) بواسطة `.github/workflows/collect-memory.yml` ويُثبَّت في',
+      '> هذا الملف هو الوجهة المقروءة للذاكرة الخام `data/memory.json`. يُولّد تلقائياً في كل',
+      '> دورة تجميع (كل 15 دقيقة) بواسطة `.github/workflows/collect-memory.yml` ويُثبّت في',
       '> المستودع — فسجل التثبيتات (Commits) هو التاريخ الكامل لحياة الذاكرة.'
     );
     L.push('');
@@ -606,13 +765,13 @@ export class MemoryStore {
     L.push(`| النموذج المدقق المرتبط | ${M.validatedModel} — ${M.validationDoc} |`);
     L.push(`| مصدر البيانات | ${M.dataSource} |`);
     L.push('');
-    L.push('## كيف تُحدَّث هذه الذاكرة');
+    L.push('## كيف تُحدّث هذه الذاكرة');
     L.push('');
     L.push(
       'عامل GitHub Actions يعمل كل 15 دقيقة بلا تدخل بشري: تحميل الذاكرة من المستودع ← جلب',
       'أحدث الشموع الحقيقية المغلقة (Binance أولاً ثم مصادر حقيقية بديلة عند انسداده) ← تقييم',
       'الإشارات المفتوحة وتسجيل الإشارات الجديدة ← كتابة `data/memory.json` و`data/MEMORY.md` وتثبيتهما في المستودع. عند فشل',
-      'المصادر جميعها تفشل الدورة صراحة ولا تُحدَّث الذاكرة — لا تُولَّد شموع افتراضية أبداً.'
+      'المصادر جميعها تفشل الدورة صراحة ولا تُحدّث الذاكرة — لا تُولّد شموع افتراضية أبداً.'
     );
     L.push('');
     L.push('## ملخص الإحصاءات');
@@ -639,6 +798,34 @@ export class MemoryStore {
         `| ${c.symbol.replace('USDT', '')} | ${c.stats.total} | ${c.stats.wins} | ${c.stats.losses} | ${c.stats.neutral} | ${c.stats.open} | ${pct(c.stats.accuracy)} | ×${c.stats.trust.toFixed(2)} | ${n2(c.stats.profitFactor)} | ${n2(c.stats.expectancy, 3)}% |`
       );
     }
+    L.push('');
+    L.push('## معايرة الثقة: الثقة المعلنة مقابل النتائج الفعلية');
+    L.push('');
+    L.push(
+      '> فكرة مستخلصة من منهجية meta-labeling: الثقة التي يعلنها النموذج يجب أن تُقاس —'
+    );
+    L.push(
+      '> إذا لم تكن الدقة الفعلية للنطاق الأعلى أكبر من الدنيا، فالثقة غير معايَرة وتُعدّل عتباتها لاحقاً.'
+    );
+    L.push('');
+    L.push('| نطاق الثقة المعلنة | إشارات محسومة | الدقة الفعلية |');
+    L.push('| --- | --- | --- |');
+    for (const b of g.calib) {
+      L.push(`| ${b.label} | ${b.n} | ${pct(b.acc)} |`);
+    }
+    L.push('');
+    L.push('## الدقة حسب التوافق مع نظام 4 ساعات');
+    L.push('');
+    L.push(
+      `> بوابة الاتجاه الأعلى (فكرة الأطر المعلوماتية): الحجب الفعلي ${REGIME_GATE_ENABLED ? 'مفعّل (REGIME_GATE=on)' : 'معطل — وضع القياس فقط، الافتراضي بعد أن أظهر اختبار أ/ب أن الإشارات العكسية رابحة في النافذة الأخيرة'}.`
+    );
+    L.push('> الجدول يقيس دقة كل مجموعة باستمرار — فعّل البوابة فقط إذا أثبتت النافذة الأطول فائدة.');
+    L.push('');
+    L.push('| المجموعة | إشارات محسومة | الدقة |');
+    L.push('| --- | --- | --- |');
+    L.push(`| مع نظام 4 ساعات (متوافقة) | ${g.regime.aligned.n} | ${pct(g.regime.aligned.acc)} |`);
+    L.push(`| عكس نظام 4 ساعات (كانت مسموحة قبل البوابة) | ${g.regime.counter.n} | ${pct(g.regime.counter.acc)} |`);
+    L.push(`| بلا حكم نظام (FLAT أو قبل التفعيل) | ${g.regime.none.n} | ${pct(g.regime.none.acc)} |`);
     L.push('');
     L.push('## أحدث الإشارات المسجلة (آخر 15)');
     L.push('');
