@@ -1,0 +1,75 @@
+name: Collect crypto-signal memory
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+# مجموعة تزامن مستقلة عن عامل الورقي (paper-cron): دورة الذاكرة الآن ذاتية
+# السلسلة وتنام داخل عَدّائها الخاص — لو بقيت المجموعة مشتركة لحجز العَدّاء
+# النائم الخانة الوحيدة وحجب دورات الورقي. الدفعان المتقاطع بين العاملين
+# آمن أصلاً: كل دورة تسحب آخر main وتعيد التأسيس قبل التثبيت، وملفات
+# العاملين متفارقة تماماً (memory.json + MEMORY.md مقابل paper-state.json).
+concurrency:
+  group: memory-chain
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    # ubuntu-latest آلة افتراضية كاملة بصلاحيات sudo ودعم نفق VPN —
+    # ubuntu-slim حاوية بلا صلاحيات (لا TUN) وبحد 15 دقيقة فلا يصلح هنا.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout memory state
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # تجاوز حظر IP الجغرافي (HTTP 451) عبر VPN Gate مفتوح المصدر عند الحاجة —
+      # يتخطى نفسه تلقائياً إن كان الوصول المباشر يعمل، ولا يُفشل الدورة أبداً.
+      - name: تجاوز حظر الـ IP عبر VPN مفتوح المصدر عند الحاجة
+        uses: ./.github/actions/setup-vpn
+        continue-on-error: true
+        timeout-minutes: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # بلا npm ci: السكربت يعتمد فقط على وحدات node: المدمجة + ملفات lib المحلية
+      # وtsx يُجلب مؤقتاً عبر npx — أسرع وأقل هشاشة من تثبيت شجرة التبعيات كاملة.
+      - name: Collect market data and update memory
+        run: npx -y tsx@4 scripts/collect-memory.ts
+
+      - name: Commit updated memory
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git pull --rebase --autostash origin main
+          git add data/memory.json data/MEMORY.md
+          if git diff --cached --quiet; then
+            echo "No memory changes to commit"
+          else
+            git commit -m "chore: update crypto signal memory"
+            git push
+          fi
+
+      # سلسلة تشغيل ذاتي: مُقاس على هذا المستودع أن مجدول GitHub يُسقط أو يؤخّر
+      # معظم دورات cron المجدولة — cron كل 15 دقيقة لكن التنفيذ الفعلي كان كل
+      # 4-6 ساعات. لذلك كل دورة ناجحة تنظّم تابتها بنفسها بعد نوم 14 دقيقة
+      # داخل العَدّاء، فتثبت الوتيرة عند ~15 دقيقة بلا اعتماد على مجدول GitHub.
+      # السلسلة تتوقف تلقائياً عند أول فشل (if: success) وتعود دورة cron إذن
+      # لستئنافها عند أول دورة مجدولة تنجح — فلا حلقة فشل متكررة ولا تراكم دورات.
+      - name: سلسلة ذاتية — تنظيم الدورة التالية بعد 14 دقيقة
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep 840
+          gh api -X POST "repos/${{ github.repository }}/actions/workflows/collect-memory.yml/dispatches" -f ref=main

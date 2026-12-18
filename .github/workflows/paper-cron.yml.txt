@@ -1,0 +1,78 @@
+# محرك التجميع التلقائي للتداول الورقي — يعمل على خوادم GitHub بلا تدخل بشري
+# ولا يحتاج فتح التطبيق: يجلب شموع 4 ساعات، يحسب النموذج المدقق، يمرر الإشارات لمحرك
+# الورقي نفسه المستخدم في التطبيق، ثم يثبّت الحالة في data/paper-state.json —
+# فيصبح سجل التثبيتات هو سجل الحياة الكامل للحساب وإثبات التشغيل المتواصل.
+#
+# سلسلة تشغيل ذاتي: تغيّرات النموذج تحدث عند إغلاق شمعة 4 ساعات فقط، والاستقصاء
+# كل ~55 دقيقة يلتقط أي إغلاق خلال أقل من ساعة. مجدول GitHub يُسقط معظم دورات
+# cron المجدولة (مُقاس فعلياً على هذا المستودع)، فالسلسلة الذاتية هي الضمانة
+# والوتيرة الفعلية، ودورة cron تبقى بديلاً يستأنف السلسلة بعد أي فشل.
+#
+# مجموعة التزامن paper-chain مستقلة عن مجمع الذاكرة (memory-chain) لأن كل
+# عامل ينام داخل عَدّائه الخاص — مجموعة مشتركة تجعل النائم يحجز الخانة ويحجب
+# العامل الآخر. الدفعان المتقاطع آمنان: كل دورة تسحب آخر main وتعيد التأسيس
+# قبل التثبيت، وملفات العاملين متفارقة تماماً (paper-state.json مقابل
+# memory.json + MEMORY.md).
+name: paper-cron
+
+on:
+  schedule:
+    - cron: '0 * * * *' # بديل الاستئناف فقط — الوتيرة الفعلية من السلسلة الذاتية
+  workflow_dispatch: {} # تشغيل يدوي عند الحاجة
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: paper-chain
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    # ubuntu-latest آلة افتراضية كاملة بصلاحيات sudo ودعم نفق VPN —
+    # ubuntu-slim حاوية بلا صلاحيات (لا TUN) وبحد 15 دقيقة فلا يصلح هنا.
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # تجاوز حظر IP الجغرافي (HTTP 451) عبر VPN Gate مفتوح المصدر عند الحاجة —
+      # يتخطى نفسه تلقائياً إن كان الوصول المباشر يعمل، ولا يُفشل الدورة أبداً.
+      - name: تجاوز حظر الـ IP عبر VPN مفتوح المصدر عند الحاجة
+        uses: ./.github/actions/setup-vpn
+        continue-on-error: true
+        timeout-minutes: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: مزامنة الحساب الورقي
+        id: sync
+        run: npx -y tsx@4 scripts/paper-worker.ts
+
+      - name: تثبيت الحالة في المستودع
+        run: |
+          git config user.name "paper-bot"
+          git config user.email "paper-bot@users.noreply.github.com"
+          git pull --rebase --autostash origin main
+          git add data/paper-state.json
+          if git diff --cached --quiet; then
+            echo "الحالة بلا تغيير — لا تثبيت"
+            exit 0
+          fi
+          git commit -m "ورقي: مزامنة تلقائية $(date -u '+%Y-%m-%d %H:%M UTC') — ${{ steps.sync.outputs.summary }}"
+          git push
+
+      # سلسلة تشغيل ذاتي — كل دورة ناجحة تنظّم تابتها بعد نوم 55 دقيقة داخل
+      # العَدّاء نفسه. عند أول فشل تتوقف السلسلة وتعود دورة cron لاستئنافها.
+      - name: سلسلة ذاتية — تنظيم الدورة التالية بعد 55 دقيقة
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep 3300
+          gh api -X POST "repos/${{ github.repository }}/actions/workflows/paper-cron.yml/dispatches" -f ref=main
