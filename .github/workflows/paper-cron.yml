@@ -3,9 +3,9 @@
 # الورقي نفسه المستخدم في التطبيق، ثم يثبّت الحالة في data/paper-state.json —
 # فيصبح سجل التثبيتات هو سجل الحياة الكامل للحساب وإثبات التشغيل المتواصل.
 #
-# تشغيل دوري قصير كل ساعة. لا نُبقي عدّاء GitHub نائماً بين الدورات:
-# كل تشغيل ينجز المزامنة والتثبيت ثم ينتهي، فتتحرر مجموعة paper-chain فوراً
-# ولا تتراكم الدورات المجدولة خلف تشغيل سابق نائم.
+# تشغيل ذاتي متسلسل مثل مجمع الذاكرة: بعد كل دورة ناجحة ينتظر العامل 55 دقيقة
+# ثم يطلق دورة جديدة عبر workflow_dispatch. يبقى schedule كمسار احتياطي.
+# هذا الاختبار يغيّر ملف التشغيل فقط ولا يلمس حالة الورقي أو ملفات الذاكرة.
 #
 # مجموعة التزامن paper-chain مستقلة عن مجمع الذاكرة (memory-chain)،
 # وملفات العاملين متفارقة تماماً (paper-state.json مقابل memory.json + MEMORY.md).
@@ -18,6 +18,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: paper-chain
@@ -61,3 +62,13 @@ jobs:
           fi
           git commit -m "ورقي: مزامنة تلقائية $(date -u '+%Y-%m-%d %H:%M UTC') — ${{ steps.sync.outputs.summary }}"
           git push
+
+      # سلسلة ذاتية مثل مجمع الذاكرة: إعادة تشغيل الورقي بعد 55 دقيقة.
+      # تتوقف السلسلة تلقائياً عند فشل المزامنة أو التثبيت.
+      - name: سلسلة ذاتية — إطلاق الدورة التالية بعد 55 دقيقة
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep 3300
+          gh api -X POST "repos/${{ github.repository }}/actions/workflows/paper-cron.yml/dispatches" -f ref=main
