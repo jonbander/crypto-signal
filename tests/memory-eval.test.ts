@@ -1,9 +1,10 @@
 // اختبارات تقييم الإشارات (الحواجز الثلاثية على 8 شموع) — دوال نقية بلا شبكة
 //
-// ملاحظة موثقة: عند لمس الهدف والوقف في الشمعة نفسها يفوز الهدف حالياً (فحص
-// cd.h >= target قبل cd.l <= stop للشراء). هذا كسر رابح-متحمس وليس قاعدة
-// متحفظة؛ الاختبار يوثق السلوك الحالي حتى لا يتغير بصمت — أي تغيير مستقبلي
-// يجب أن يمر عبر عدّة القبول أ/ب (scripts/eval-engine.ts) قبل الاعتماد.
+// قاعدة الحسم الموحّدة: عند لمس الهدف والوقف في الشمعة نفسها يفوز الوقف
+// (قاعدة متشائمة) — مطابقة لبروتوكول التحقق الموثق في docs/validation-2026-12.md،
+// لأن التسلسل الداخلي للسعر داخل الشمعة غير معروف ولا يُفترض التسلسل المفيد.
+// الإحصاءات الحية بذلك تُقاس بمحافظة الباك-تست المعتمد نفسها — وأي عودة للقاعدة
+// المتفائلة القديمة تضخّم الدقة وتجب أن تمر عبر عدّة القبول أ/ب (scripts/eval-engine.ts).
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -55,10 +56,13 @@ describe('evaluateSignalFromCandles — شراء (BUY)', () => {
     assert.equal(sig.mae, 6);
   });
 
-  it('لمس الهدف والوقف في الشمعة نفسها: الهدف يفوز حالياً (سلوك موثق — انظر الترويسة)', () => {
+  it('لمس الهدف والوقف في الشمعة نفسها: الوقف يفوز (قاعدة متشائمة — انظر الترويسة)', () => {
     const sig = evaluateSignalFromCandles(baseSignal(), [candle(T0 + MIN15, 100, 106, 94, 100)]);
-    assert.equal(sig.status, 'win');
-    assert.equal(sig.exitPrice, 105);
+    assert.equal(sig.status, 'loss');
+    assert.equal(sig.exitPrice, 95);
+    assert.equal(sig.pnlPct, -5);
+    assert.equal(sig.mfe, 6);
+    assert.equal(sig.mae, 6);
   });
 
   it('شمعة الإشارة نفسها مستبعدة من التقييم (لا حسم على قيم شمعة وقت الإصدار)', () => {
@@ -107,6 +111,16 @@ describe('evaluateSignalFromCandles — بيع (SELL) — مرآة القواع�
     const sig = evaluateSignalFromCandles(
       baseSignal({ action: 'SELL', target: 95, stop: 105 }),
       [candle(T0 + MIN15, 100, 106, 99, 104)]
+    );
+    assert.equal(sig.status, 'loss');
+    assert.equal(sig.exitPrice, 105);
+    assert.equal(sig.pnlPct, -5);
+  });
+
+  it('لمس الهدف والوقف في الشمعة نفسها (بيع): الوقف يفوز — مرآة القاعدة المتشائمة', () => {
+    const sig = evaluateSignalFromCandles(
+      baseSignal({ action: 'SELL', target: 95, stop: 105 }),
+      [candle(T0 + MIN15, 100, 106, 94, 100)]
     );
     assert.equal(sig.status, 'loss');
     assert.equal(sig.exitPrice, 105);
