@@ -13,7 +13,7 @@ name: paper-cron
 
 on:
   schedule:
-    - cron: '0 * * * *' # مزامنة كل ساعة — كل تشغيل ينتهي ولا يحجز العَدّاء بين الدورات
+    - cron: '17 * * * *' # مزامنة كل ساعة خارج ضغط بداية الساعة — كل تشغيل ينتهي ولا يحجز العَدّاء بين الدورات
   workflow_dispatch: {} # تشغيل يدوي عند الحاجة
 
 permissions:
@@ -61,4 +61,3 @@ jobs:
           fi
           git commit -m "ورقي: مزامنة تلقائية $(date -u '+%Y-%m-%d %H:%M UTC') — ${{ steps.sync.outputs.summary }}"
           git push
-
