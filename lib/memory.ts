@@ -237,8 +237,9 @@ async function persist(force = false) {
   }
   lastSave = now;
   await fs.mkdir(DATA_DIR, { recursive: true });
-  // ضمان وجود بطاقة ارتباط النموذج داخل الملف المحفوظ دوماً
-  const out: MemoryFile = data.model ? data : { ...data, model: MODEL_META };
+  // بطاقة ارتباط النموذج تُختم في كل حفظ من ثوابت المحرك الحالية — فتظل توثيقاً
+  // حياً ينعكس عليه أي تعديل مستقبلي تلقائياً، لا بطاقة قديمة متجمدة من أول إنشاء
+  const out: MemoryFile = { ...data, model: MODEL_META };
   await fs.writeFile(FILE, JSON.stringify(out), 'utf8');
 }
 
@@ -271,19 +272,9 @@ export function evaluateSignalFromCandles(sig: MemSignal, candles: Candle[]): Me
     if (fav > mfe) mfe = fav;
     if (adv > mae) mae = adv;
     if (sig.action === 'BUY') {
-      if (cd.h >= sig.target) {
-        const pnl = ((sig.target - sig.entry) / sig.entry) * 100 * dir;
-        return {
-          ...sig,
-          status: 'win',
-          exitTime: cd.t,
-          exitPrice: sig.target,
-          pnlPct: r3(pnl),
-          mfe: r2(mfe),
-          mae: r2(mae),
-          dropOk: dropOkOf(sig, true),
-        };
-      }
+      // القاعدة المتشائمة الموحّدة (مطابقة لبروتوكول التحقق docs/validation-2026-12.md):
+      // الوقف يُفحص أولاً — فإذا لمست الشمعة الهدف والوقف معاً تُسجَّل خسارة،
+      // لأن التسلسل الداخلي للسعر داخل الشمعة غير معروف ولا يُفترض التسلسل المفيد.
       if (cd.l <= sig.stop) {
         const pnl = ((sig.stop - sig.entry) / sig.entry) * 100 * dir;
         return {
@@ -297,8 +288,7 @@ export function evaluateSignalFromCandles(sig: MemSignal, candles: Candle[]): Me
           dropOk: dropOkOf(sig, false),
         };
       }
-    } else {
-      if (cd.l <= sig.target) {
+      if (cd.h >= sig.target) {
         const pnl = ((sig.target - sig.entry) / sig.entry) * 100 * dir;
         return {
           ...sig,
@@ -311,6 +301,7 @@ export function evaluateSignalFromCandles(sig: MemSignal, candles: Candle[]): Me
           dropOk: dropOkOf(sig, true),
         };
       }
+    } else {
       if (cd.h >= sig.stop) {
         const pnl = ((sig.stop - sig.entry) / sig.entry) * 100 * dir;
         return {
@@ -322,6 +313,19 @@ export function evaluateSignalFromCandles(sig: MemSignal, candles: Candle[]): Me
           mfe: r2(mfe),
           mae: r2(mae),
           dropOk: dropOkOf(sig, false),
+        };
+      }
+      if (cd.l <= sig.target) {
+        const pnl = ((sig.target - sig.entry) / sig.entry) * 100 * dir;
+        return {
+          ...sig,
+          status: 'win',
+          exitTime: cd.t,
+          exitPrice: sig.target,
+          pnlPct: r3(pnl),
+          mfe: r2(mfe),
+          mae: r2(mae),
+          dropOk: dropOkOf(sig, true),
         };
       }
     }
