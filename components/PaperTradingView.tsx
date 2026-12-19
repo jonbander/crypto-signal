@@ -17,7 +17,8 @@ import {
   PAPER_GATE_WEEKS,
   PAPER_FEES_PCT,
   PAPER_ALLOC_PCT,
-  PAPER_MIN_SAMPLES,
+  PAPER_QUAL_MIN_TRADES,
+  PAPER_QUAL_MIN_PF,
   PAPER_STORAGE_KEY,
   type PaperState,
   type PaperPosition,
@@ -488,7 +489,7 @@ export default function PaperTradingView() {
         </div>
         <Progress pct={weekPct} color="var(--blue)" />
         <div className="goal-note">
-          عملات مؤهلة للتداول الحقيقي (نجاح ≥ {PAPER_TARGET_WINRATE}% مع {PAPER_MIN_SAMPLES}+ صفقات):{' '}
+          عملات مؤهلة للتداول الحقيقي ({PAPER_QUAL_MIN_TRADES}+ صفقة، توقع صافٍ موجب، معامل ربح ≥ {PAPER_QUAL_MIN_PF}:{' '}
           <span className="num" style={{ fontWeight: 700 }}>
             {qualified.length}
           </span>{' '}
@@ -579,11 +580,10 @@ export default function PaperTradingView() {
           مسار الوصول إلى المال الحقيقي بنسبة الهدف:
         </p>
         <p style={{ fontSize: 11.5, color: 'var(--muted2)', lineHeight: 1.8 }}>
-          1) إثبات {PAPER_GATE_WEEKS} أسابيع ورقية بلا تدخل يدوي · 2) معدل نجاح إجمالي ≥ {PAPER_TARGET_WINRATE}% أو
-          قائمة عملات مؤهلة بنفس الدقة · 3) التداول الحقيقي يبدأ بالعملات المؤهلة فقط وبأصغر حجم
-          مركز · 4) أي تراجع عن الهدف يعيد العدّاد للتداول الورقي. أساس المقارنة: التحقق المستقل
-          أظهر معدل نجاح 54.2% بمعامل ربح 2.55 — هدف 80% طموح يُقاس ولا يُفترض، والذاكرة التراكمية
-          هنا هي الأداة التي تكشف أي العملات تستحق الحقيقي أولاً.
+          1) إثبات {PAPER_GATE_WEEKS} أسابيع ورقية بلا تدخل يدوي · 2) {PAPER_QUAL_MIN_TRADES}+ صفقة بتوقع صافٍ موجب
+          ومعامل ربح ≥ {PAPER_QUAL_MIN_PF} على المحفظة · 3) التداول الحقيقي يبدأ بأصغر حجم مركز ·
+          4) أي تراجع عن الشروط يعيد العدّاد للتداول الورقي. نسبة النجاح ليست الهدف: النموذج اتجاهي
+          (نسبة نجاحه المعلنة 54.2%) وربحه يأتي من حجم الرابحة مقابل الخاسرة، فيُقاس بالتوقع والتراجع الأقصى.
         </p>
       </div>
 
