@@ -5,7 +5,7 @@ import { learningProfileFor, MIN_LEARN_SAMPLES, MAX_DRIFT, ADOPT_MARGIN } from '
 
 /**
  * لوحة أداء المحرك: مقاييس الربحية + دقة مصنف الهبوط (فرصة أم انهيار)
- * + حالة التدريب الذاتي لكل عملة (أوزان متعلمة أم أساسية)
+ * + تشريح الخسائر بعد خروج الوقف + حالة التدريب الذاتي لكل عملة
  */
 export async function GET(request: Request) {
   void new URL(request.url).searchParams; // ضمان الديناميكية
@@ -46,6 +46,7 @@ export async function GET(request: Request) {
         profitFactorNet: st?.profitFactorNet ?? null,
         expectancyNet: st?.expectancyNet ?? null,
         drop: st?.drop ?? { oppTotal: 0, oppOk: 0, collTotal: 0, collOk: 0 },
+        lossPost: st?.lossPost ?? { recover: 0, plunge: 0, deteriorate: 0, chop: 0, n: 0 },
         learning: {
           samples: profile.samples,
           adopted: profile.adopted,
@@ -85,6 +86,7 @@ export async function GET(request: Request) {
         profitFactorNet: g.profitFactorNet,
         expectancyNet: g.expectancyNet,
         drop: g.drop,
+        lossPost: g.lossPost,
         updatedAt: g.updatedAt,
       },
       learning: {

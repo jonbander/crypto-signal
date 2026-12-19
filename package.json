@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "collect-memory": "tsx scripts/collect-memory.ts",
-    "test": "node --import tsx --test tests/regime.test.ts tests/memory-eval.test.ts tests/paper.test.ts tests/fixes.test.ts",
+    "test": "node --import tsx --test tests/regime.test.ts tests/memory-eval.test.ts tests/paper.test.ts tests/fixes.test.ts tests/loss-postmortem.test.ts",
     "compare-sources": "tsx scripts/compare-sources.ts"
   },
   "dependencies": {

@@ -23,6 +23,7 @@ import { COINS, coinDecimals } from './coins';
  * - تُقيّم الإشارة لاحقاً من حركة السعر الفعلية على مدى 8 شموع (ساعتان على إطار 15 دقيقة)
  *   مع قياس أقصى ارتفاع favorable وأقصى هبوط adverse خلال الأفق (MFE/MAE)
  * - تصنيف سياق الهبوط نفسه يُقيّم: هل «فرصة صحية» ارتدت فعلاً؟ هل «انهيار» استمر؟ (dropOk)
+ * - الخسارة نفسها تُشرَّح بعد خروج الوقف (afterLoss): فرصة حقيقية أم هبوط حاد أم تدهور أم تشوش
  * - دقة العملة = نسبة الإشارات الصحيحة -> تُحوّل إلى درجة ثقة (trust)
  */
 
@@ -57,6 +58,7 @@ export interface MemSignal {
   mae?: number; // أقصى حركة معاكسة % خلال الأفق
   dropOk?: boolean; // هل صدق تصنيف سياق الهبوط بعد الحسم؟
   regime4h?: Regime4h; // نظام 4 ساعات لحظة الإصدار (بوابة الاتجاه الأعلى)
+  afterLoss?: LossPostmortem; // تشريح الخسارة: ماذا حدث فعلاً بعد خروج الوقف؟
 }
 
 /** دلو معايرة الثقة: نطاق ثقة معلنة مقابل دقتها الفعلية */
@@ -148,6 +150,7 @@ export interface MemoryModelMeta {
   weightsBase: string;
   learning: string;
   dropClassifier: string;
+  lossPostmortem: string;
   validatedModel: string;
   validationDoc: string;
   dataSource: string;
@@ -160,6 +163,25 @@ export interface DropStats {
   collOk: number;
 }
 
+/** تشريح الخسارة: ماذا حدث فعلاً بعد خروجنا بالوقف؟ (8 شموع متابعة بعد الخروج) */
+export type LossTag = 'recover' | 'plunge' | 'deteriorate' | 'chop';
+
+export interface LossPostmortem {
+  tag: LossTag;
+  /** أقصى ارتداد في اتجاه الفكرة الأصلية بعد الخروج، نسبةً لسعر الخروج % */
+  reboundPct: number;
+  /** أعمق استمرار عكس الفكرة بعد الخروج، نسبةً لسعر الخروج % */
+  furtherPct: number;
+}
+
+export interface LossPostStats {
+  recover: number; // الفرصة كانت حقيقية — السعر ارتد فوق سعر الدخول
+  plunge: number; // هبوط حاد — استمر نصف مسافة الوقف أبعد
+  deteriorate: number; // تدهور — أغلق النافذة أخفض من الخروج بلا انهيار
+  chop: number; // تشوش — لا استمرار ولا استعادة
+  n: number; // الخسائر المشرَّحة (اكتملت نافذتها)
+}
+
 const DATA_DIR = path.join(process.cwd(), 'data');
 const FILE = path.join(DATA_DIR, 'memory.json');
 const MAX_SIGNALS_PER_COIN = 300;
@@ -170,6 +192,7 @@ const MONITOR_INTERVAL = '15m';
 const KLINE_LIMIT = 500;
 const INTERVAL_MS_15 = 900_000; // 15 دقيقة
 const COOLDOWN_MS = 3 * INTERVAL_MS_15; // تهدئة بين الإشارات (45 دقيقة)
+const POST_EXIT_BARS = 8; // نافذة تشريح الخسارة بعد الخروج (8 × 15 دقيقة = ساعتان)
 
 /**
  * بوابة نظام 4 ساعات — افتراضياً معطلة (قياس فقط).
@@ -204,6 +227,8 @@ const MODEL_META: MemoryModelMeta = {
   learning: `حلقة تدريب ذاتي: لا تعديل للأوزان قبل ${MIN_LEARN_SAMPLES} إشارة محسومة، والاعتماد يتطلب تفوقاً ${(ADOPT_MARGIN * 100).toFixed(0)} نقطة مئوية على الأساس`,
   dropClassifier:
     'مصنف سياق الهبوط (فرصة صحية / تصحيح / تشوش / انهيار) — دقته تُقاس من النتائج الفعلية عبر dropOk',
+  lossPostmortem:
+    'تشريح الخسارة بعد خروج الوقف (8 شموع متابعة): فرصة حقيقية ارتدت / هبوط حاد استمر / تدهور بطيء / تشوش — يتراكم لقياس ضيق الوقف وجودة الانخفاضات',
   validatedModel: STRATEGY_VALIDATION.model,
   validationDoc: 'docs/validation-2026-12.md',
   dataSource:
@@ -256,6 +281,60 @@ function dropOkOf(sig: MemSignal, favorable: boolean): boolean | undefined {
   const collapse = v === 'collapse';
   // «فرصة» صحيحة: السعر ارتد صعوداً (للشراء) / فشل البيع. «انهيار» صحيح: استمر الهبوط
   return collapse ? (buys ? !favorable : favorable) : buys ? favorable : !favorable;
+}
+
+/**
+ * تشريح الخسارة: ماذا حدث فعلاً بعد خروج الوقف؟
+ * نافذة متابعة POST_EXIT_BARS شمعة مغلقة بعد الخروج — لا تشريح قبل اكتمالها
+ * (نفس مبدأ horizonComplete: الحسم يتطلب إغلاق آخر شمعة في النافذة فعلاً).
+ * التصنيف بترتيب الأولوية:
+ * - recover: السعر عاد إلى مستوى الدخول — «الفرصة كانت حقيقية» والوقف استبقها
+ * - plunge: السعر استمر نصف مسافة الوقف أبعد — «هبوط حاد» والخروج أنقذنا من عمق أكبر
+ * - deteriorate: آخر شمعة في النافذة أخفض من الخروج (للشراء) — «تدهور» بطيء بلا انهيار
+ * - chop: لا استمرار ولا استعادة — «تشوش» حول مستوى الوقف
+ * الأرقام (reboundPct/furtherPct) تُحفظ دائماً مع الوسم لتوثيق القصة كاملة،
+ * والإحصاءات تتراكم لقياس: هل وقوفنا ضيق؟ هل الانخفاضات فرص أم فخاخ؟
+ */
+export function classifyLossAfter(sig: MemSignal, candles: Candle[]): LossPostmortem | undefined {
+  if (sig.status !== 'loss' || !sig.exitTime || sig.exitPrice === undefined) return undefined;
+  const winEnd = sig.exitTime + POST_EXIT_BARS * INTERVAL_MS_15;
+  const newestCloseT = candles.length > 0 ? candles[candles.length - 1].t + INTERVAL_MS_15 : 0;
+  // آخر شمعة في نافذة التشريح تفتح عند winEnd وتُغلق بعدها — كما في أفق الحسم
+  if (newestCloseT < winEnd + INTERVAL_MS_15) return undefined;
+  const buy = sig.action === 'BUY';
+  const exit = sig.exitPrice;
+  const stopDist = Math.abs(sig.entry - sig.stop);
+  const plungeLevel = buy ? sig.stop - stopDist / 2 : sig.stop + stopDist / 2;
+  let rebound = 0;
+  let further = 0;
+  let touchedEntry = false;
+  let plunged = false;
+  let lastClose: number | null = null;
+  for (const cd of candles) {
+    if (cd.t <= sig.exitTime) continue;
+    if (cd.t > winEnd) break;
+    const rec = buy ? ((cd.h - exit) / exit) * 100 : ((exit - cd.l) / exit) * 100;
+    const fur = buy ? ((exit - cd.l) / exit) * 100 : ((cd.h - exit) / exit) * 100;
+    if (rec > rebound) rebound = rec;
+    if (fur > further) further = fur;
+    if (buy ? cd.h >= sig.entry : cd.l <= sig.entry) touchedEntry = true;
+    if (stopDist > 0 && (buy ? cd.l <= plungeLevel : cd.h >= plungeLevel)) plunged = true;
+    lastClose = cd.c;
+  }
+  if (lastClose === null) return undefined;
+  let tag: LossTag;
+  if (touchedEntry) tag = 'recover';
+  else if (plunged) tag = 'plunge';
+  else if (buy ? lastClose < exit : lastClose > exit) tag = 'deteriorate';
+  else tag = 'chop';
+  return { tag, reboundPct: r2(rebound), furtherPct: r2(further) };
+}
+
+/** إلحاق التشريح عند اكتمال النافذة — يُنفّذ مرة واحدة ثم يثبت في السجل */
+function attachLossPostmortem(sig: MemSignal, candles: Candle[]): MemSignal {
+  if (sig.status !== 'loss' || sig.afterLoss) return sig;
+  const pm = classifyLossAfter(sig, candles);
+  return pm ? { ...sig, afterLoss: pm } : sig;
 }
 
 export function evaluateSignalFromCandles(sig: MemSignal, candles: Candle[]): MemSignal {
@@ -392,6 +471,8 @@ interface CoinStats {
   profitFactorNet: number | null;
   expectancyNet: number | null;
   drop: DropStats;
+  /** تشريح الخسائر المحسومة: فرصة / هبوط حاد / تدهور / تشوش */
+  lossPost: LossPostStats;
   calib: CalibBucket[];
   regime: { aligned: RegimeGroupAcc; counter: RegimeGroupAcc; none: RegimeGroupAcc };
 }
@@ -419,6 +500,14 @@ function statsOfCoin(mem: CoinMemory): CoinStats {
     collTotal: coll.length,
     collOk: coll.filter((s) => s.dropOk === true).length,
   };
+  const lossTagged = mem.signals.filter((s) => s.status === 'loss' && s.afterLoss);
+  const lossPost: LossPostStats = {
+    recover: lossTagged.filter((s) => s.afterLoss!.tag === 'recover').length,
+    plunge: lossTagged.filter((s) => s.afterLoss!.tag === 'plunge').length,
+    deteriorate: lossTagged.filter((s) => s.afterLoss!.tag === 'deteriorate').length,
+    chop: lossTagged.filter((s) => s.afterLoss!.tag === 'chop').length,
+    n: lossTagged.length,
+  };
   return {
     total,
     open,
@@ -433,6 +522,7 @@ function statsOfCoin(mem: CoinMemory): CoinStats {
     profitFactorNet,
     expectancyNet,
     drop,
+    lossPost,
     calib: calibrationOf(mem.signals),
     regime: regimeAccOf(mem.signals),
   };
@@ -558,7 +648,8 @@ export class MemoryStore {
           ctx: ctxSnap(dec),
           ...(regime4h ? { regime4h } : {}), // لقطة النظام تُسجل دائماً — القياس مستقل عن الحجب
         };
-        mem.signals.push(evaluateSignalFromCandles(sig, candles));
+        const resolved = evaluateSignalFromCandles(sig, candles);
+        mem.signals.push(attachLossPostmortem(resolved, candles));
         lastSigTime = candles[i].t;
       }
       lastAction = dec.action;
@@ -588,7 +679,7 @@ export class MemoryStore {
       provider: provider ?? lastSourceOf(symbol, MONITOR_INTERVAL) ?? 'unknown',
     };
     // 1) تقييم الإشارات المفتوحة بالسعر الحالي
-    mem.signals = mem.signals.map((s) => evaluateSignalFromCandles(s, candles));
+    mem.signals = mem.signals.map((s) => attachLossPostmortem(evaluateSignalFromCandles(s, candles), candles));
     // 2) تسجيل إشارة جديدة إذا تغيّرت حالة النموذج (مع فترة تهدئة)
     const lastSig = mem.signals[mem.signals.length - 1];
     const lastSigTime = lastSig ? lastSig.time : 0;
@@ -672,6 +763,7 @@ export class MemoryStore {
     let pnlN = 0;
     const allPnls: number[] = [];
     const drop: DropStats = { oppTotal: 0, oppOk: 0, collTotal: 0, collOk: 0 };
+    const lossPost: LossPostStats = { recover: 0, plunge: 0, deteriorate: 0, chop: 0, n: 0 };
     const perCoin: Array<{ symbol: string; stats: CoinStats }> = [];
     // تجميع معايرة الثقة ودقة التوافق مع نظام 4 ساعات عبر كل العملات
     const calibN = CALIB_BUCKETS.map(() => 0);
@@ -720,6 +812,11 @@ export class MemoryStore {
       drop.oppOk += st.drop.oppOk;
       drop.collTotal += st.drop.collTotal;
       drop.collOk += st.drop.collOk;
+      lossPost.recover += st.lossPost.recover;
+      lossPost.plunge += st.lossPost.plunge;
+      lossPost.deteriorate += st.lossPost.deteriorate;
+      lossPost.chop += st.lossPost.chop;
+      lossPost.n += st.lossPost.n;
       perCoin.push({ symbol: coin.symbol, stats: st });
     }
     const decided = wins + losses;
@@ -750,6 +847,7 @@ export class MemoryStore {
       profitFactorNet,
       expectancyNet,
       drop,
+      lossPost,
       calib,
       regime: regimeAgg,
       perCoin,
@@ -815,6 +913,7 @@ export class MemoryStore {
     L.push(`| الأوزان | ${M.weightsBase} |`);
     L.push(`| حلقة التدريب الذاتي | ${M.learning} |`);
     L.push(`| مصنف الهبوط | ${M.dropClassifier} |`);
+    L.push(`| تشريح الخسارة | ${M.lossPostmortem} |`);
     L.push(`| النموذج المدقق المرتبط | ${M.validatedModel} — ${M.validationDoc} |`);
     L.push(`| مصدر البيانات | ${M.dataSource} |`);
     L.push('');
@@ -842,6 +941,9 @@ export class MemoryStore {
     L.push(`| توقع الأثر بعد رسوم ${FEE_PCT}% | ${n2(g.expectancyNet, 3)}% |`);
     L.push(
       `| دقة مصنف الهبوط | فرصة ${g.drop.oppOk}/${g.drop.oppTotal} · انهيار ${g.drop.collOk}/${g.drop.collTotal} |`
+    );
+    L.push(
+      `| تشريح الخسائر (فرصة / هبوط حاد / تدهور / تشوش) | ${g.lossPost.recover} / ${g.lossPost.plunge} / ${g.lossPost.deteriorate} / ${g.lossPost.chop} من ${g.lossPost.n} مشرَّحة |`
     );
     L.push('');
     L.push('## الدقة لكل عملة');
@@ -881,6 +983,21 @@ export class MemoryStore {
     L.push(`| مع نظام 4 ساعات (متوافقة) | ${g.regime.aligned.n} | ${pct(g.regime.aligned.acc)} |`);
     L.push(`| عكس نظام 4 ساعات (كانت مسموحة قبل البوابة) | ${g.regime.counter.n} | ${pct(g.regime.counter.acc)} |`);
     L.push(`| بلا حكم نظام (FLAT أو قبل التفعيل) | ${g.regime.none.n} | ${pct(g.regime.none.acc)} |`);
+    L.push('');
+    L.push('## تشريح الخسائر: ماذا حدث بعد الخروج بالوقف؟');
+    L.push('');
+    L.push(
+      '> كل خسارة تُتابع 8 شموع بعد خروج الوقف ليجيب السجل: هل كان الهبوط «فرصة حقيقية»',
+      '> ارتد فوق سعر الدخول (وقف مبكر)، أم «هبوطاً حاداً» استمر بعيداً تحت الوقف،',
+      '> أم «تدهوراً» بطيئاً، أم «تشوشاً»؟ الإحصاءات تتراكم لتعديل مواضع الوقف لاحقاً.'
+    );
+    L.push('');
+    L.push('| التصنيف | العدد | المعنى |');
+    L.push('| --- | --- | --- |');
+    L.push(`| فرصة حقيقية (ارتدت لسعر الدخول) | ${g.lossPost.recover} | الوقف استبق حركة صحيحة — مرشح لتوسيع الوقف |`);
+    L.push(`| هبوط حاد (استمر نصف مسافة الوقف أبعد) | ${g.lossPost.plunge} | الخروج أنقذ الخسارة من عمق أكبر |`);
+    L.push(`| تدهور (أغلق النافذة أخفض من الخروج) | ${g.lossPost.deteriorate} | ضعف هيكلي مستمر بلا انهيار |`);
+    L.push(`| تشوش (لا استمرار ولا استعادة) | ${g.lossPost.chop} | حركة عشوائية حول الوقف |`);
     L.push('');
     L.push('## أحدث الإشارات المسجلة (آخر 15)');
     L.push('');
