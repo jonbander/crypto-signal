@@ -50,6 +50,13 @@ export interface Decision {
 
 export const BUY_TH = 0.3; // عتبة إصدار توصية
 
+/**
+ * أدنى مسافة للهدف % من سعر الدخول — الرسوم 0.20% ذهاباً وإياباً تأكل الأهداف الصغيرة.
+ * معطل افتراضياً (0): على 280 إشارة حية رفع الحد إلى 0.6% جعل الصافي ~0 (PF 1.04) لا أكثر،
+ * والعتبة مختارة بأثر رجعي على نفس العينة — فعّله (MIN_TARGET_PCT=0.6) فقط بعد قياس أ/ب عبر scripts/eval-engine.ts.
+ */
+export const MIN_TARGET_PCT = Number(process.env.MIN_TARGET_PCT ?? 0) || 0;
+
 function clamp(x: number, a: number, b: number) {
   return Math.max(a, Math.min(b, x));
 }
@@ -92,7 +99,7 @@ export function decideAt(
   const s50 = ind.sma50[i];
   const trendUpOverall = isFinite(s50) ? c >= s50 : upTrend;
 
-  // 1) مؤشر القوة النسبية RSI — عكسي مُبوَّب داخل الاتجاه
+  // 1) مؤشر القوة النسبية RSI — عكسي مُبوَّب داخل الاتجاه
   const r = ind.rsi14[i];
   let rsiScore = 0;
   let rsiNote: string;
@@ -187,7 +194,7 @@ export function decideAt(
     note: trendNote,
   });
 
-  // 5) نطاق بولينجر — عكسي مُبوَّب داخل الاتجاه
+  // 5) نطاق بولينجر — عكسي مُبوَّب داخل الاتجاه
   const pb = ind.bb.pctB[i];
   let bbScore = 0;
   let bbNote: string;
@@ -284,7 +291,7 @@ export function decideAt(
 
   // حارس الاتجاه الأعلى: إشارات 15 دقيقة لا تقاتل نظام 4 ساعات.
   // (فكرة «الأطر المعلوماتية» المجرّبة في المشاريع المفتوحة الرصيدة: قرار الإطار
-  // الأدنى يُقيَّد باتجاه الإطار الأعلى — والنموذج المدقق هنا أثبت أن الربح
+  // الأدنى يُقيَّد باتجاه الإطار الأعلى — والنموذج المدقق هنا أثبت أن الربح
   // يأتي من التداول مع النظام لا ضده). الاستثناء الوحيد: درجة استثنائية >= 0.6
   // تعبر البوابة — تصحيح قوي جداً داخل نظام هابط قد يكون فرصة خروج لا دخول.
   const regime = opts.regime4h ?? null;
@@ -297,6 +304,16 @@ export function decideAt(
     }
   }
   if (regimeGuard) action = 'WAIT';
+
+  // مرشح مسافة الهدف: هدف أصغر من حد الرسوم لا قيمة له
+  let costGuard: string | null = null;
+  if (MIN_TARGET_PCT > 0 && action !== 'WAIT' && c > 0) {
+    const targetPct = ((1.5 * atrV) / c) * 100;
+    if (targetPct < MIN_TARGET_PCT) {
+      costGuard = `الهدف ${targetPct.toFixed(2)}% أصغر من الحد ${MIN_TARGET_PCT}% — تأكله الرسوم`;
+      action = 'WAIT';
+    }
+  }
 
   // نسبة اتفاق المؤشرات مع الاتجاه
   const dirSign = action === 'BUY' ? 1 : action === 'SELL' ? -1 : 0;
@@ -348,6 +365,7 @@ export function decideAt(
     reasons.push(`سياق الهبوط: ${ctx.label} — ${ctx.reasons[0] ?? ''}`);
   }
   if (regimeGuard) reasons.push(regimeGuard);
+  if (costGuard) reasons.push(costGuard);
   if (regime && action !== 'WAIT') {
     reasons.push(`نظام 4 ساعات: ${regimeAr(regime)} — الإشارة متوافقة مع الاتجاه الأعلى`);
   }

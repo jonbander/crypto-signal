@@ -116,13 +116,13 @@ export default function EngineView() {
         </div>
         <div className="stat">
           <div className="v num">{g.profitFactor !== null ? g.profitFactor : '—'}</div>
-          <div className="t">معامل الربح</div>
+          <div className="t">معامل الربح (بعد الرسوم: {g.profitFactorNet !== null ? g.profitFactorNet : '—'})</div>
         </div>
         <div className="stat">
           <div className="v num" style={{ color: (g.expectancy ?? 0) >= 0 ? 'var(--green)' : 'var(--red)' }}>
             {g.expectancy !== null ? `${g.expectancy >= 0 ? '+' : ''}${g.expectancy}%` : '—'}
           </div>
-          <div className="t">التوقع لكل صفقة</div>
+          <div className="t">التوقع لكل صفقة (بعد الرسوم: {g.expectancyNet !== null ? `${g.expectancyNet >= 0 ? '+' : ''}${g.expectancyNet}%` : '—'})</div>
         </div>
         <div className="stat">
           <div className="v num" style={{ color: dropAcc !== null && dropAcc >= 50 ? 'var(--green)' : dropAcc !== null ? 'var(--red)' : 'var(--muted2)' }}>
