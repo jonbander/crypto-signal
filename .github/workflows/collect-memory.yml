@@ -20,15 +20,22 @@ concurrency:
 
 jobs:
   collect:
-    # ubuntu-latest آلة افتراضية كاملة بصلاحيات sudo ودعم نفق VPN —
-    # ubuntu-slim حاوية بلا صلاحيات (لا TUN) وبحد 15 دقيقة فلا يصلح هنا.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # persist-credentials: false — لا يبقى توكن الكتابة في إعدادات git أثناء تشغيل أي كود؛
+      # يُستخدم فقط في خطوة التثبيت الأخيرة. ثبّت الإجراءات بـ SHA كامل (Dependabot يحدّثها).
       - name: Checkout memory state
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
 
       # تجاوز حظر IP الجغرافي (HTTP 451) عبر VPN Gate مفتوح المصدر عند الحاجة —
       # يتخطى نفسه تلقائياً إن كان الوصول المباشر يعمل، ولا يُفشل الدورة أبداً.
@@ -37,20 +44,20 @@ jobs:
         continue-on-error: true
         timeout-minutes: 10
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
+      # تثبيت التبعيات من package-lock.json (إصدارات مثبتة) بدل npx -y tsx@4 الذي يجلب أحدث إصدار وقت التشغيل
+      - name: Install pinned dependencies
+        run: npm ci --ignore-scripts
 
-      # بلا npm ci: السكربت يعتمد فقط على وحدات node: المدمجة + ملفات lib المحلية
-      # وtsx يُجلب مؤقتاً عبر npx — أسرع وأقل هشاشة من تثبيت شجرة التبعيات كاملة.
       - name: Collect market data and update memory
-        run: npx -y tsx@4 scripts/collect-memory.ts
+        run: npx tsx scripts/collect-memory.ts
 
       - name: Commit updated memory
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
           git pull --rebase --autostash origin main
           git add data/memory.json data/MEMORY.md
           if git diff --cached --quiet; then
