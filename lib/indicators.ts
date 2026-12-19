@@ -80,8 +80,6 @@ export function bollinger(
   const lower: number[] = new Array(closes.length).fill(NaN);
   const pctB: number[] = new Array(closes.length).fill(NaN);
   for (let i = period - 1; i < closes.length; i++) {
-    let sum = 0;
-    for (let j = i - period + 1; j <= i; j++) sum += closes[j];
     const m = mid[i];
     let sq = 0;
     for (let j = i - period + 1; j <= i; j++) {

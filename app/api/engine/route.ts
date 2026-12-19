@@ -43,6 +43,8 @@ export async function GET(request: Request) {
         trust: st ? Number(st.trust.toFixed(2)) : 1,
         profitFactor: st?.profitFactor ?? null,
         expectancy: st?.expectancy ?? null,
+        profitFactorNet: st?.profitFactorNet ?? null,
+        expectancyNet: st?.expectancyNet ?? null,
         drop: st?.drop ?? { oppTotal: 0, oppOk: 0, collTotal: 0, collOk: 0 },
         learning: {
           samples: profile.samples,
@@ -80,6 +82,8 @@ export async function GET(request: Request) {
         accuracy: g.accuracy === null ? null : Number((g.accuracy * 100).toFixed(0)),
         profitFactor: g.profitFactor,
         expectancy: g.expectancy,
+        profitFactorNet: g.profitFactorNet,
+        expectancyNet: g.expectancyNet,
         drop: g.drop,
         updatedAt: g.updatedAt,
       },

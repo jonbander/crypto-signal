@@ -159,6 +159,8 @@ export interface EngineData {
     accuracy: number | null;
     profitFactor: number | null;
     expectancy: number | null;
+    profitFactorNet: number | null;
+    expectancyNet: number | null;
     drop: DropStatsView;
     updatedAt: number;
   };
@@ -181,6 +183,8 @@ export interface EngineData {
     trust: number;
     profitFactor: number | null;
     expectancy: number | null;
+    profitFactorNet: number | null;
+    expectancyNet: number | null;
     drop: DropStatsView;
     learning: {
       samples: number;
