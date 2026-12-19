@@ -163,6 +163,8 @@ export interface DropStats {
 const DATA_DIR = path.join(process.cwd(), 'data');
 const FILE = path.join(DATA_DIR, 'memory.json');
 const MAX_SIGNALS_PER_COIN = 300;
+/** تكلفة التنفيذ ذهاباً وإياباً % — مطابقة لمحرك التداول الورقي (PAPER_FEES_PCT) */
+export const FEE_PCT = 0.2;
 const HORIZON = 8; // شموع متابعة النتيجة (8 × 15 دقيقة = ساعتان)
 const MONITOR_INTERVAL = '15m';
 const KLINE_LIMIT = 500;
@@ -339,7 +341,9 @@ export function evaluateSignalFromCandles(sig: MemSignal, candles: Candle[]): Me
     if (cd.t > sig.time && cd.t <= horizonEnd) exitCandle = cd;
   }
   const newestCloseT = candles.length > 0 ? candles[candles.length - 1].t + INTERVAL_MS_15 : 0;
-  const horizonComplete = newestCloseT >= horizonEnd;
+  // آخر شمعة في الأفق تفتح عند horizonEnd وتُغلق بعد شمعة كاملة — لا تُحسم قبل إغلاقها
+  // (كان الشرط newestCloseT >= horizonEnd فيحسم الحي بعد 7 شموع بينما إعادة البناء تحسم بعد 8)
+  const horizonComplete = newestCloseT >= horizonEnd + INTERVAL_MS_15;
   if (exitCandle && horizonComplete) {
     const pnl = ((exitCandle.c - sig.entry) / sig.entry) * 100 * dir;
     const status: SignalStatus = pnl >= 0.4 ? 'win' : pnl <= -0.4 ? 'loss' : 'neutral';
@@ -358,6 +362,21 @@ export function evaluateSignalFromCandles(sig: MemSignal, candles: Candle[]): Me
   return sig;
 }
 
+/** معامل الربح والتوقع بعد خصم الرسوم من كل صفقة محسومة (دالة نقية قابلة للاختبار) */
+export function netPnlStats(
+  pnls: number[],
+  feePct: number = FEE_PCT
+): { profitFactorNet: number | null; expectancyNet: number | null } {
+  if (pnls.length === 0) return { profitFactorNet: null, expectancyNet: null };
+  const nets = pnls.map((x) => x - feePct);
+  const gw = nets.filter((x) => x > 0).reduce((a, x) => a + x, 0);
+  const gl = nets.filter((x) => x < 0).reduce((a, x) => a - x, 0);
+  return {
+    profitFactorNet: gl > 0 ? r2(gw / gl) : null,
+    expectancyNet: r3(nets.reduce((a, x) => a + x, 0) / nets.length),
+  };
+}
+
 interface CoinStats {
   total: number;
   open: number;
@@ -369,6 +388,9 @@ interface CoinStats {
   trust: number;
   profitFactor: number | null;
   expectancy: number | null;
+  /** بعد خصم الرسوم FEE_PCT — الرقمان اللذان يهمّان فعلاً */
+  profitFactorNet: number | null;
+  expectancyNet: number | null;
   drop: DropStats;
   calib: CalibBucket[];
   regime: { aligned: RegimeGroupAcc; counter: RegimeGroupAcc; none: RegimeGroupAcc };
@@ -388,6 +410,7 @@ function statsOfCoin(mem: CoinMemory): CoinStats {
   const sumLoss = withPnl.filter((s) => s.status === 'loss').reduce((a, s) => a + Math.abs(s.pnlPct ?? 0), 0);
   const profitFactor = sumLoss > 0 ? r2(sumWin / sumLoss) : null;
   const expectancy = withPnl.length > 0 ? r3(withPnl.reduce((a, s) => a + (s.pnlPct ?? 0), 0) / withPnl.length) : null;
+  const { profitFactorNet, expectancyNet } = netPnlStats(withPnl.map((s) => s.pnlPct ?? 0));
   const opp = mem.signals.filter((s) => s.ctx?.verdict === 'opportunity' && s.dropOk !== undefined && s.status !== 'open');
   const coll = mem.signals.filter((s) => s.ctx?.verdict === 'collapse' && s.dropOk !== undefined && s.status !== 'open');
   const drop: DropStats = {
@@ -407,6 +430,8 @@ function statsOfCoin(mem: CoinMemory): CoinStats {
     trust,
     profitFactor,
     expectancy,
+    profitFactorNet,
+    expectancyNet,
     drop,
     calib: calibrationOf(mem.signals),
     regime: regimeAccOf(mem.signals),
@@ -645,6 +670,7 @@ export class MemoryStore {
     let sumLoss = 0;
     let pnlSum = 0;
     let pnlN = 0;
+    const allPnls: number[] = [];
     const drop: DropStats = { oppTotal: 0, oppOk: 0, collTotal: 0, collOk: 0 };
     const perCoin: Array<{ symbol: string; stats: CoinStats }> = [];
     // تجميع معايرة الثقة ودقة التوافق مع نظام 4 ساعات عبر كل العملات
@@ -670,6 +696,7 @@ export class MemoryStore {
         if (s.status === 'open' || s.pnlPct === undefined) continue;
         pnlSum += s.pnlPct;
         pnlN++;
+        allPnls.push(s.pnlPct);
         if (s.status === 'win') sumWin += s.pnlPct;
         if (s.status === 'loss') sumLoss += Math.abs(s.pnlPct);
         // معايرة الثقة: المحسومة فقط (win/loss)
@@ -699,6 +726,7 @@ export class MemoryStore {
     const accuracy = decided > 0 ? wins / decided : null;
     const profitFactor = sumLoss > 0 ? r2(sumWin / sumLoss) : null;
     const expectancy = pnlN > 0 ? r3(pnlSum / pnlN) : null;
+    const { profitFactorNet, expectancyNet } = netPnlStats(allPnls);
     const calib: CalibBucket[] = CALIB_BUCKETS.map((b, i) => ({
       label: b.label,
       n: calibN[i],
@@ -719,6 +747,8 @@ export class MemoryStore {
       accuracy,
       profitFactor,
       expectancy,
+      profitFactorNet,
+      expectancyNet,
       drop,
       calib,
       regime: regimeAgg,
@@ -806,8 +836,10 @@ export class MemoryStore {
       `| صحيحة / خاطئة / محايدة / قيد المتابعة | ${g.wins} / ${g.losses} / ${g.neutral} / ${g.open} |`
     );
     L.push(`| دقة الإشارات المحسومة | ${pct(g.accuracy)} |`);
-    L.push(`| معامل الربح | ${n2(g.profitFactor)} |`);
-    L.push(`| توقع الأثر لكل إشارة | ${n2(g.expectancy, 3)}% |`);
+    L.push(`| معامل الربح (قبل الرسوم) | ${n2(g.profitFactor)} |`);
+    L.push(`| توقع الأثر لكل إشارة (قبل الرسوم) | ${n2(g.expectancy, 3)}% |`);
+    L.push(`| معامل الربح بعد رسوم ${FEE_PCT}% | ${n2(g.profitFactorNet)} |`);
+    L.push(`| توقع الأثر بعد رسوم ${FEE_PCT}% | ${n2(g.expectancyNet, 3)}% |`);
     L.push(
       `| دقة مصنف الهبوط | فرصة ${g.drop.oppOk}/${g.drop.oppTotal} · انهيار ${g.drop.collOk}/${g.drop.collTotal} |`
     );
