@@ -14,7 +14,7 @@
 // لا يُعاد بناء صفقات سابقة على بدء الحساب — العدّاد يبدأ من لحظة الإنشاء
 // حتى يبقى القياس مستقبلياً نزيهالاً بلا انتقاء رجعي.
 
-import type { StrategyCoinView } from '../components/types';
+import type { StrategyCoinView, StrategyFlipView } from '../components/types';
 
 export const PAPER_FEES_PCT = 0.2; // ذهاباً وإياباً
 export const PAPER_ALLOC_PCT = 10; // نسبة الرصيد لكل مركز عند تقلب وسيط (سقف الحجم)
@@ -27,7 +27,13 @@ export const PAPER_TARGET_WINRATE = 80; // هدف معدل النجاح %
  * عينة تغطي أدوار المصادر المختلفة وتحجب قراراً على إحصاءات صغيرة.
  */
 export const PAPER_GATE_WEEKS = 12;
-export const PAPER_MIN_SAMPLES = 5; // أدنى عدد صفقات لاعتماد إحصاء عملة
+export const PAPER_MIN_SAMPLES = 5; // أدنى عدد صفقات لعرض إحصاء عملة (لا يكفي للتأهيل)
+/**
+ * معيار التأهيل للتداول الحقيقي: توقع صافٍ موجب + معامل ربح كافٍ + عينة معقولة.
+ * نسبة النجاح معيار خاطئ لنموذج اتجاه (نسبة نجاحه المقاسة ~54% بأرباح كبيرة وخسائر صغيرة).
+ */
+export const PAPER_QUAL_MIN_TRADES = 30;
+export const PAPER_QUAL_MIN_PF = 1.3;
 export const PAPER_STORAGE_KEY = 'signal-paper-v1';
 
 // ---------- حمايات الخبراء (مستوحاة من منظومة Protections في freqtrade) ----------
@@ -189,7 +195,9 @@ export function parseImportedPaper(raw: string): PaperState | null {
 
 function grossPct(side: PaperSide, entry: number, exit: number): number {
   if (!(entry > 0) || !(exit > 0)) return 0;
-  return side === 'LONG' ? (exit / entry - 1) * 100 : (entry / exit - 1) * 100;
+  // الشورت على عقد خطي: العائد على القيمة الاسمية = (دخول - خروج) / دخول.
+  // الصيغة القديمة entry/exit - 1 كانت تضخّم الربح عند الهبوط (-30% → +42.9%) وتقلّل الخسارة عند الصعود.
+  return side === 'LONG' ? (exit / entry - 1) * 100 : ((entry - exit) / entry) * 100;
 }
 
 /** الربح/الخسارة غير المحقق % لمركز مفتوح عند السعر الحالي */
@@ -222,13 +230,29 @@ export function reconcilePaper(
   };
   const events: PaperSyncEvent[] = [];
 
-  // إجمالي الحساب (equity) = الرصيد غير المستثمر + قيمة المراكز المفتوحة
-  const equityNow = () =>
-    state.balance + state.positions.reduce((a, p) => a + p.alloc, 0);
+  // أسعار السوق الحالية لكل عملة — لتقييم المراكز المفتوحة بسعر السوق لا بسعر التكلفة
+  const markPx = new Map<string, number>();
+  for (const c of coins) if (c.ready && c.price > 0) markPx.set(c.symbol, c.price);
+
+  /**
+   * إجمالي الحساب (equity) عند اللحظة t = الرصيد غير المستثمر + المراكز المفتوحة.
+   * المراكز تُقيَّم بسعر السوق الحالي عندما تكون t قريبة من الآن (مزامنة حية)،
+   * وبسعر التكلفة عند إعادة بناء تاريخ بعيد (لا نملك سعر تلك اللحظة — لا نستخدم سعراً من المستقبل).
+   */
+  const equityAt = (t: number) => {
+    const live = now - t <= 2 * BAR_MS;
+    return (
+      state.balance +
+      state.positions.reduce((a, p) => {
+        const px = live ? markPx.get(p.symbol) : undefined;
+        return a + p.alloc + (px ? unrealizedUsd(p, px) : 0);
+      }, 0)
+    );
+  };
 
   // قمة الحساب: ملفات قديمة بلا الحقل تبدأ من الأعلى بين الإجمالي الحالي ورأس المال الابتدائي
   if (state.equityPeak === undefined || !isFinite(state.equityPeak)) {
-    state.equityPeak = Math.max(equityNow(), PAPER_START_BALANCE);
+    state.equityPeak = Math.max(equityAt(now), PAPER_START_BALANCE);
   }
 
   /**
@@ -236,8 +260,8 @@ export function reconcilePaper(
    * عند هبوط الحساب >= 15% عن قمته تُعلّق المراكز الجديدة، ولا تُستأنف إلا
    * بعد التعافي إلى <= 10% — حتى لا يتنقل الحساب بين حالتي حجب/سماح حول العتبة نفسها.
    */
-  const drawdownBlock = (): string | null => {
-    const eq = equityNow();
+  const drawdownBlock = (t: number): string | null => {
+    const eq = equityAt(t);
     const peak = state.equityPeak ?? eq;
     if (peak <= 0) return null;
     const dd = ((peak - eq) / peak) * 100;
@@ -261,7 +285,7 @@ export function reconcilePaper(
   };
 
   /** سلسلة خسائر متتالية على عملة + لحظة آخر خسارة فيها */
-  const lossStreakOf = (symbol: string, atT: number): { streak: number; lastLossT: number } => {
+  const lossStreakOf = (symbol: string): { streak: number; lastLossT: number } => {
     let streak = 0;
     let lastLossT = 0;
     for (let i = state.trades.length - 1; i >= 0; i--) {
@@ -298,7 +322,7 @@ export function reconcilePaper(
     });
     state.positions.splice(idx, 1);
     // القمة تتحرك صعوداً فقط — لا تُخفض بعد خسارة
-    state.equityPeak = Math.max(state.equityPeak ?? 0, equityNow());
+    state.equityPeak = Math.max(state.equityPeak ?? 0, equityAt(exitT));
     events.push({
       symbol: sym,
       kind: approx ? 'approx-close' : 'close',
@@ -312,12 +336,12 @@ export function reconcilePaper(
     if (state.positions.some((p) => p.symbol === c.symbol)) return;
 
     // --- الحمايات (تقيّد الدخول الجديد فقط ولا تلمس الخروج إطلاقاً) ---
-    const dd = drawdownBlock();
+    const dd = drawdownBlock(t);
     if (dd) {
       events.push({ symbol: c.symbol, kind: 'block', text: `حجب دخول ${c.symbol.replace('USDT', '')}: ${dd}` });
       return;
     }
-    const { streak, lastLossT } = lossStreakOf(c.symbol, t);
+    const { streak, lastLossT } = lossStreakOf(c.symbol);
     if (streak >= PROTECT_LOSS_STREAK && t - lastLossT < PROTECT_LOSS_STREAK_HOURS * 3_600_000) {
       events.push({
         symbol: c.symbol,
@@ -349,7 +373,8 @@ export function reconcilePaper(
         Math.max(ALLOC_MIN_PCT, ALLOC_TARGET_PCT * (c.atrMedianPct / c.atrPct))
       );
     }
-    const alloc = (state.balance * allocPct) / 100;
+    // الحجم من إجمالي الحساب (لا من الرصيد المتبقي) — فلا يتغير الحجم بترتيب العملات ولا بعدد المراكز المفتوحة
+    const alloc = Math.min(state.balance, (equityAt(t) * allocPct) / 100);
     if (alloc < 10) return; // رصيد متبقٍ غير كافٍ لمركز جديد
     state.balance -= alloc;
     state.positions.push({ symbol: c.symbol, side, entryT: t, entryPrice: price, alloc });
@@ -360,6 +385,8 @@ export function reconcilePaper(
     });
   };
 
+  // المرحلة 1: لكل عملة — معالجة الفجوات فوراً وجمع نقاط التغيّر الجديدة (بلا تنفيذ بعد)
+  const pending: Array<{ c: StrategyCoinView; f: StrategyFlipView }> = [];
   for (const c of coins) {
     const flips = Array.isArray(c.flips) ? [...c.flips].sort((a, b) => a.effT - b.effT) : [];
     const seen = state.lastFlipT[c.symbol];
@@ -391,20 +418,29 @@ export function reconcilePaper(
       const base = flips.filter((f) => f.effT <= state.startAt);
       if (base.length > 0) cutoff = base[base.length - 1].effT;
     }
-
     for (const f of flips) {
       if (f.effT <= cutoff) continue;
-      if (f.side === 'FLAT') {
-        closeAt(c.symbol, f.price, f.effT, false);
-      } else {
-        const pos = state.positions.find((p) => p.symbol === c.symbol);
-        if (pos && pos.side !== f.side) closeAt(c.symbol, f.price, f.effT, false);
-        openAt(c, f.side, f.price, f.effT);
-      }
+      pending.push({ c, f });
       cutoff = f.effT;
     }
     state.lastFlipT[c.symbol] = cutoff;
   }
+
+  // المرحلة 2: التنفيذ بترتيب زمني حقيقي عبر كل العملات (كان لكل عملة على حدة، فتختلف
+  // الأرصدة وحماية التراجع حسب ترتيب العملات في المصفوفة لا حسب ترتيب وقوع الأحداث)
+  pending.sort((a, b) => a.f.effT - b.f.effT || a.c.symbol.localeCompare(b.c.symbol));
+  for (const { c, f } of pending) {
+    if (f.side === 'FLAT') {
+      closeAt(c.symbol, f.price, f.effT, false);
+    } else {
+      const pos = state.positions.find((p) => p.symbol === c.symbol);
+      if (pos && pos.side !== f.side) closeAt(c.symbol, f.price, f.effT, false);
+      openAt(c, f.side, f.price, f.effT);
+    }
+  }
+
+  // القمة ترتفع أيضاً بالأرباح غير المحققة (تقييم بسعر السوق الآن)
+  state.equityPeak = Math.max(state.equityPeak ?? 0, equityAt(now));
 
   state.updatedAt = now;
   return { state, events };
@@ -485,7 +521,10 @@ export function perCoinStats(trades: PaperTrade[]): PaperCoinStat[] {
       avgNetPct: s.avgNetPct,
       pf: s.pf,
       netSumPct: s.netSumPct,
-      qualified: (s.winRatePct ?? 0) >= PAPER_TARGET_WINRATE && s.trades >= PAPER_MIN_SAMPLES,
+      qualified:
+        s.trades >= PAPER_QUAL_MIN_TRADES &&
+        (s.avgNetPct ?? -1) > 0 &&
+        (s.pf ?? 0) >= PAPER_QUAL_MIN_PF,
     });
   }
   return out.sort(

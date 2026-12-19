@@ -12,8 +12,8 @@ import {
   equityPoints,
   PAPER_FEES_PCT,
   PAPER_START_BALANCE,
-  PAPER_TARGET_WINRATE,
-  PAPER_MIN_SAMPLES,
+  PAPER_QUAL_MIN_TRADES,
+  PAPER_QUAL_MIN_PF,
   PAPER_GATE_WEEKS,
   PROTECT_LOSS_STREAK,
   PROTECT_LOSS_STREAK_HOURS,
@@ -167,7 +167,7 @@ describe('انتقالات المراكز الأساسية', () => {
     const { state } = reconcilePaper(prev, [c], T0 + 3 * BAR);
     const tr = state.trades[0];
     assert.equal(tr.win, true);
-    assert.ok(approx(tr.grossPct, (100 / 90 - 1) * 100));
+    assert.ok(approx(tr.grossPct, ((100 - 90) / 100) * 100)); // شورت: (دخول - خروج) / دخول = 10%
     assert.ok(approx(tr.netPct, tr.grossPct - PAPER_FEES_PCT));
     assert.equal(tr.pnlUsd > 0, true);
   });
@@ -332,28 +332,26 @@ describe('الإحصاءات والأهلية', () => {
     assert.equal(st.pf, null);
   });
 
-  it(`الأهلية: ${PAPER_TARGET_WINRATE}% نجاح مع ${PAPER_MIN_SAMPLES} صفقات على الأقل`, () => {
-    const wins4 = [1, 2, 3, 4].map((i) => trade({ symbol: 'AAAUSDT', win: true, netPct: 1 }));
-    const qualified = perCoinStats([
-      ...wins4,
-      trade({ symbol: 'AAAUSDT', win: true, netPct: 1 }), // 5/5 = 100%
-    ]);
-    assert.equal(qualified[0].qualified, true);
+  it(`الأهلية: ${PAPER_QUAL_MIN_TRADES}+ صفقة، توقع صافٍ موجب، ومعامل ربح ≥ ${PAPER_QUAL_MIN_PF} (لا نسبة نجاح)`, () => {
+    // 30 صفقة: 10 رابحة بـ +3% و20 خاسرة بـ -1% → نسبة نجاح 33% فقط لكن PF = 1.5 وتوقع +0.33%
+    const good = [
+      ...Array.from({ length: 10 }, () => trade({ symbol: 'AAAUSDT', win: true, netPct: 3 })),
+      ...Array.from({ length: 20 }, () => trade({ symbol: 'AAAUSDT', win: false, netPct: -1 })),
+    ];
+    const a = perCoinStats(good).find((x) => x.symbol === 'AAAUSDT')!;
+    assert.equal(a.trades, 30);
+    assert.equal(a.qualified, true); // نسبة النجاح 33% لا تمنع التأهيل لنموذج اتجاه
 
-    const borderline = perCoinStats([
-      trade({ symbol: 'BBBUSDT', win: true, netPct: 1 }),
-      trade({ symbol: 'BBBUSDT', win: true, netPct: 1 }),
-      trade({ symbol: 'BBBUSDT', win: true, netPct: 1 }),
-      trade({ symbol: 'BBBUSDT', win: true, netPct: 1 }),
-      trade({ symbol: 'BBBUSDT', win: false, netPct: -1 }), // 4/5 = 80% بالضبط
-    ]);
-    const b = borderline.find((x) => x.symbol === 'BBBUSDT')!;
-    assert.equal(b.trades, 5);
-    assert.ok(Math.abs((b.winRatePct ?? 0) - PAPER_TARGET_WINRATE) < 1e-9);
-    assert.equal(b.qualified, true); // ≥ الهدف
+    // نسبة نجاح 100% لكن 5 صفقات فقط → غير مؤهلة (عينة صغيرة)
+    const tiny = perCoinStats(Array.from({ length: 5 }, () => trade({ symbol: 'BBBUSDT', win: true, netPct: 1 })));
+    assert.equal(tiny[0].qualified, false);
 
-    const weak = perCoinStats([...wins4]); // 4 صفقات فقط — أقل من الحد الأدنى
-    assert.equal(weak[0].qualified, false);
+    // عينة كافية لكن معامل الربح دون الحد → غير مؤهلة
+    const weak = perCoinStats([
+      ...Array.from({ length: 15 }, () => trade({ symbol: 'CCCUSDT', win: true, netPct: 1 })),
+      ...Array.from({ length: 15 }, () => trade({ symbol: 'CCCUSDT', win: false, netPct: -0.9 })),
+    ]).find((x) => x.symbol === 'CCCUSDT')!;
+    assert.equal(weak.qualified, false); // PF = 1.11 < 1.3
   });
 
   it('منحنى الرصيد: يبدأ من خط الأساس ويتراكم بترتيب الإغلاق', () => {
