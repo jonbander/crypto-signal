@@ -489,7 +489,7 @@ export default function PaperTradingView() {
         </div>
         <Progress pct={weekPct} color="var(--blue)" />
         <div className="goal-note">
-          عملات مؤهلة للتداول الحقيقي ({PAPER_QUAL_MIN_TRADES}+ صفقة، توقع صافٍ موجب، معامل ربح ≥ {PAPER_QUAL_MIN_PF}:{' '}
+          عملات مؤهلة للتداول الحقيقي ({PAPER_QUAL_MIN_TRADES}+ صفقة، توقع صافٍ موجب، معامل ربح ≥ {PAPER_QUAL_MIN_PF}):{' '}
           <span className="num" style={{ fontWeight: 700 }}>
             {qualified.length}
           </span>{' '}
