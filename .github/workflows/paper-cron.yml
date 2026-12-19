@@ -26,14 +26,18 @@ concurrency:
 
 jobs:
   sync:
-    # ubuntu-latest آلة افتراضية كاملة بصلاحيات sudo ودعم نفق VPN —
-    # ubuntu-slim حاوية بلا صلاحيات (لا TUN) وبحد 15 دقيقة فلا يصلح هنا.
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
 
       # تجاوز حظر IP الجغرافي (HTTP 451) عبر VPN Gate مفتوح المصدر عند الحاجة —
       # يتخطى نفسه تلقائياً إن كان الوصول المباشر يعمل، ولا يُفشل الدورة أبداً.
@@ -42,18 +46,20 @@ jobs:
         continue-on-error: true
         timeout-minutes: 10
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
+      - name: تثبيت التبعيات المثبتة
+        run: npm ci --ignore-scripts
 
       - name: مزامنة الحساب الورقي
         id: sync
-        run: npx -y tsx@4 scripts/paper-worker.ts
+        run: npx tsx scripts/paper-worker.ts
 
       - name: تثبيت الحالة في المستودع
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "paper-bot"
           git config user.email "paper-bot@users.noreply.github.com"
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
           git pull --rebase --autostash origin main
           git add data/paper-state.json
           if git diff --cached --quiet; then
