@@ -1,15 +1,8 @@
 {
   "version": 1,
   "startAt": 1797335719867,
-  "balance": 8047.873276675248,
+  "balance": 9031.844357224032,
   "positions": [
-    {
-      "symbol": "BNBUSDT",
-      "side": "SHORT",
-      "entryT": 1797782400000,
-      "entryPrice": 449.8,
-      "alloc": 994.3603556205363
-    },
     {
       "symbol": "DOGEUSDT",
       "side": "SHORT",
@@ -96,18 +89,31 @@
       "bars": 1,
       "win": false,
       "pnlUsd": -10.213653877109698
+    },
+    {
+      "symbol": "BNBUSDT",
+      "side": "SHORT",
+      "entryT": 1797782400000,
+      "entryPrice": 449.8,
+      "exitT": 1797796800000,
+      "exitPrice": 453.6,
+      "grossPct": -0.8448199199644312,
+      "netPct": -1.0448199199644312,
+      "bars": 1,
+      "win": false,
+      "pnlUsd": -10.389275071752522
     }
   ],
   "lastFlipT": {
     "BTCUSDT": 1794182400000,
     "ETHUSDT": 1797278400000,
-    "BNBUSDT": 1797782400000,
+    "BNBUSDT": 1797796800000,
     "SOLUSDT": 1797724800000,
     "XRPUSDT": 1797667200000,
     "ADAUSDT": 1797624000000,
     "DOGEUSDT": 1797782400000,
     "TRXUSDT": 1797624000000
   },
-  "updatedAt": 1797794544644,
+  "updatedAt": 1797797871046,
   "equityPeak": 10000
 }
