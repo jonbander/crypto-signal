@@ -33,6 +33,8 @@ export async function GET(request: Request) {
         trust: Number(c.stats.trust.toFixed(2)),
       })),
       recent: recent.map((s) => ({ ...s })),
+      // طبقة الفهم: آخر استنتاجات النموذج من ذاكرته (مخزنة في memory.json منذ آخر دورة جمع)
+      insights: MemoryStore.currentInsights(),
     });
   } catch (e) {
     return NextResponse.json({ error: String(e) }, { status: 500 });
