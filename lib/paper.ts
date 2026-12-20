@@ -362,6 +362,18 @@ export function reconcilePaper(
       });
       return;
     }
+    // --- بوابة أدلة الورقي: منع الدخول على عملة أدلتها الخاصة سالبة صافياً (بعد الرسوم) ---
+    // القياس من صفقات الورقي نفسها فقط (نفس استراتيجية 4 ساعات — لا خلط أدلة محركات مختلفة).
+    // ديناميكية: تعود العملة تلقائياً متى تحسّنت أدلتها — لا قائمة حجب يدوية ولا انتقاء رجعي.
+    const adm = coinAdmission(state.trades.filter((tr) => tr.symbol === c.symbol));
+    if (adm.blocked) {
+      events.push({
+        symbol: c.symbol,
+        kind: 'block',
+        text: `حجب دخول ${c.symbol.replace('USDT', '')}: أدلة الورقي سالبة صافياً (${adm.trades} صفقات · متوسط صافي ${(adm.avgNetPct ?? 0).toFixed(2)}% · PF ${adm.pf === null ? '—' : adm.pf.toFixed(2)}) — تعود تلقائياً عند تحسن الأدلة`,
+      });
+      return;
+    }
 
     // --- حجم المركز بتوازن التقلب: نفس المخاطرة النقدية مهما تقلب العملة ---
     // نسبة = الهدف × (وسيط التقلب / التقلب الحالي) مقيّدة بحد أدنى وأعلى —
@@ -530,6 +542,27 @@ export function perCoinStats(trades: PaperTrade[]): PaperCoinStat[] {
   return out.sort(
     (a, b) => (b.winRatePct ?? -1) - (a.winRatePct ?? -1) || b.trades - a.trades
   );
+}
+
+/**
+ * بوابة أدلة الورقي لكل عملة (meta-labeling بمستوى الأداة):
+ * تُحجب العملة عن دخول جديد عندما تكون أدلتها الخاصة من صفقاتها المغلقة سالبة صافياً
+ * بعد الرسوم مع عينة كافية — المعيار نفسه الذي يتطلبه التأهيل للمال الحقيقي لكن بالاتجاه المعاكس:
+ * لا ننتظر 30 صفقة لنقول «جيد»، نحتاج 5 فقط لنقول «الأدلة الحالية سلبية — لا دخول جديد».
+ * الحجب ديناميكي: أي تحسن في الأدلة يعيد فتح العملة تلقائياً دون تدخل.
+ */
+export interface CoinAdmission {
+  blocked: boolean;
+  trades: number;
+  avgNetPct: number | null;
+  pf: number | null;
+}
+
+export function coinAdmission(trades: PaperTrade[], minTrades = PAPER_MIN_SAMPLES): CoinAdmission {
+  const s = computeStats(trades);
+  const pfBad = s.pf !== null && s.pf < 1;
+  const blocked = s.trades >= minTrades && (s.avgNetPct ?? 0) < 0 && pfBad;
+  return { blocked, trades: s.trades, avgNetPct: s.avgNetPct, pf: s.pf };
 }
 
 /** منحنى الرصيد الزمني من الصفقات المغلقة (ترتيب زمني للإغلاق) */
