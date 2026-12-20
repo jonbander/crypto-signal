@@ -143,6 +143,8 @@ async function main() {
       losses: stats.losses,
       neutral: stats.neutral,
       open: stats.open,
+      gatePassed: stats.gate.passed.n,
+      gateBlocked: stats.gate.blocked.n,
     })
   );
 }

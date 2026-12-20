@@ -87,6 +87,7 @@ export async function GET(request: Request) {
         expectancyNet: g.expectancyNet,
         drop: g.drop,
         lossPost: g.lossPost,
+        gate: g.gate,
         updatedAt: g.updatedAt,
       },
       learning: {
