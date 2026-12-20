@@ -13,6 +13,7 @@ import {
 import { STRATEGY_VALIDATION } from './strategy';
 import type { Regime4h } from './regime';
 import { calibrateEv, walkForwardGate, type GateSample, type GateReport, type GateVerdict } from './gate';
+import { deriveInsights, measuredConfidence, severityAr, areaAr, type InsightState } from './insight';
 import { getKlines, lastSourceOf } from './binance';
 import { COINS, coinDecimals } from './coins';
 
@@ -24,7 +25,7 @@ import { COINS, coinDecimals } from './coins';
  * - تُقيّم الإشارة لاحقاً من حركة السعر الفعلية على مدى 8 شموع (ساعتان على إطار 15 دقيقة)
  *   مع قياس أقصى ارتفاع favorable وأقصى هبوط adverse خلال الأفق (MFE/MAE)
  * - تصنيف سياق الهبوط نفسه يُقيّم: هل «فرصة صحية» ارتدت فعلاً؟ هل «انهيار» استمر؟ (dropOk)
- * - الخسارة نفسها تُشرَّح بعد خروج الوقف (afterLoss): فرصة حقيقية أم هبوط حاد أم تدهور أم تشوش
+ * - الخسارة نفسها تُشرّح بعد خروج الوقف (afterLoss): فرصة حقيقية أم هبوط حاد أم تدهور أم تشوش
  * - دقة العملة = نسبة الإشارات الصحيحة -> تُحوّل إلى درجة ثقة (trust)
  */
 
@@ -61,6 +62,7 @@ export interface MemSignal {
   regime4h?: Regime4h; // نظام 4 ساعات لحظة الإصدار (بوابة الاتجاه الأعلى)
   ev?: number; // التوقع الصافي المتوقع لحظة التسجيل (من معايرة السجل المحسوم قبله)
   gate?: GateVerdict; // حكم بوابة التوقع الصافي لحظة التسجيل — يُسجل دائماً للقياس المضاد
+  confAdj?: number; // الثقة المعايرة (طبقة الفهم): احتمال النجاح المقيس من السجل المحسوم قبل الإصدار
   afterLoss?: LossPostmortem; // تشريح الخسارة: ماذا حدث فعلاً بعد خروج الوقف؟
 }
 
@@ -138,6 +140,8 @@ export interface MemoryFile {
   updatedAt: number;
   /** بطاقة ارتباط الذاكرة بالنموذج — تُكتب داخل الملف ليصبح مرجعاً موثقاً */
   model?: MemoryModelMeta;
+  /** آخر حالة فهم استنتجها النموذج من ذاكرته (طبقة الفهم — lib/insight.ts) */
+  insights?: InsightState;
   coins: Record<string, CoinMemory>;
 }
 
@@ -155,6 +159,7 @@ export interface MemoryModelMeta {
   dropClassifier: string;
   lossPostmortem: string;
   evGate?: string;
+  insights?: string;
   validatedModel: string;
   validationDoc: string;
   dataSource: string;
@@ -183,7 +188,7 @@ export interface LossPostStats {
   plunge: number; // هبوط حاد — استمر نصف مسافة الوقف أبعد
   deteriorate: number; // تدهور — أغلق النافذة أخفض من الخروج بلا انهيار
   chop: number; // تشوش — لا استمرار ولا استعادة
-  n: number; // الخسائر المشرَّحة (اكتملت نافذتها)
+  n: number; // الخسائر المشرّحة (اكتملت نافذتها)
 }
 
 const DATA_DIR = path.join(process.cwd(), 'data');
@@ -235,6 +240,8 @@ const MODEL_META: MemoryModelMeta = {
     'تشريح الخسارة بعد خروج الوقف (8 شموع متابعة): فرصة حقيقية ارتدت / هبوط حاد استمر / تدهور بطيء / تشوش — يتراكم لقياس ضيق الوقف وجودة الانخفاضات',
   evGate:
     'بوابة التوقع الصافي (meta-labeling) — قياس دائم: معايرة empirical-Bayes للثقة ومراقبة هل توقّع الإشارة يغطي رسوم 0.2% (حكم walk-forward بلا تسريب) — لا حجب تنفيذي منها حتى يثبت التقرير أن المسموح يتفوق صافياً',
+  insights:
+    'طبقة الفهم (lib/insight.ts) — كل دورة جمع تُشتق من الذاكرة الخام استنتاجات مقيسة: فجوة الرسوم عن التعادل، صدق نطاقات الثقة، جدوى كل عملة صافياً، ثمن الإشارات المعاكسة للنظام، بنية الخسائر، وإهدار الأهداف (MFE/MAE) — تُخزن في memory.json وتُعرض في MEMORY.md وAPI الذاكرة. مع كل إشارة جديدة تُسجل الثقة المعايرة (confAdj): احتمال النجاح المقيس من السجل المحسوم قبله (انكماش empirical-Bayes كما في البوابة)',
   validatedModel: STRATEGY_VALIDATION.model,
   validationDoc: 'docs/validation-2026-12.md',
   dataSource:
@@ -360,7 +367,7 @@ export function evaluateSignalFromCandles(sig: MemSignal, candles: Candle[]): Me
     if (adv > mae) mae = adv;
     if (sig.action === 'BUY') {
       // القاعدة المتشائمة الموحّدة (مطابقة لبروتوكول التحقق docs/validation-2026-12.md):
-      // الوقف يُفحص أولاً — فإذا لمست الشمعة الهدف والوقف معاً تُسجَّل خسارة،
+      // الوقف يُفحص أولاً — فإذا لمست الشمعة الهدف والوقف معاً تُسجّل خسارة،
       // لأن التسلسل الداخلي للسعر داخل الشمعة غير معروف ولا يُفترض التسلسل المفيد.
       if (cd.l <= sig.stop) {
         const pnl = ((sig.stop - sig.entry) / sig.entry) * 100 * dir;
@@ -715,7 +722,12 @@ export class MemoryStore {
       const lastCandle = candles[candles.length - 1];
       // بوابة التوقع الصافي: الحكم لحظة التسجيل من معايرة السجل المحسوم قبله فقط —
       // الإشارة تُسجل دائماً مع حكمها (مسموح/محجوب/بلا عينة) للقياس المضاد الدائم
-      const gateEst = calibrateEv(allResolvedSamples(), dec.confidence, FEE_PCT);
+      // عارض سابق واحد يخدم البوابة والثقة المعايرة معاً — المحسوم قبل هذه الإشارة فقط
+      const priorSamples = allResolvedSamples();
+      const gateEst = calibrateEv(priorSamples, dec.confidence, FEE_PCT);
+      // الثقة المعايرة (طبقة الفهم): الاحتمال المقيس من السجل قبله — null قبل اكتمال العينة
+      // فلا يُخترع رقم بلا دليل، ويتراكم دليل «هل المعايرة نفسها تصدق؟» مع كل إشارة
+      const confAdj = measuredConfidence(priorSamples, dec.confidence, FEE_PCT);
       const sig: MemSignal = {
         id: `${symbol}-${lastCandle.t}`,
         symbol,
@@ -733,6 +745,7 @@ export class MemoryStore {
         ...((regime4h ?? dec.regime) ? { regime4h: (regime4h ?? dec.regime)! } : {}),
         ev: r3(gateEst.ev),
         gate: gateEst.verdict,
+        ...(confAdj !== null ? { confAdj } : {}),
       };
       // إزالة إشارة قديمة بنفس الطابع الزمني (تفادي التكرار)
       mem.signals = mem.signals.filter((s) => s.id !== sig.id);
@@ -796,6 +809,8 @@ export class MemoryStore {
     // تجميع معايرة الثقة ودقة التوافق مع نظام 4 ساعات عبر كل العملات
     const calibN = CALIB_BUCKETS.map(() => 0);
     const calibW = CALIB_BUCKETS.map(() => 0);
+    const calibAdjN = CALIB_BUCKETS.map(() => 0);
+    const calibAdjW = CALIB_BUCKETS.map(() => 0);
     const reg = { aligned: { n: 0, w: 0 }, counter: { n: 0, w: 0 }, none: { n: 0, w: 0 } };
     const bucketIdxOf = (conf: number) => {
       for (let i = 0; i < CALIB_BUCKETS.length; i++) {
@@ -825,6 +840,14 @@ export class MemoryStore {
           if (bi >= 0) {
             calibN[bi]++;
             if (s.status === 'win') calibW[bi]++;
+          }
+          // معايرة المعايرة: دقة confAdj نفسها — دليل جاهزية الثقة المعايرة كمدخل قرار
+          if (s.confAdj !== undefined) {
+            const aj = bucketIdxOf(s.confAdj);
+            if (aj >= 0) {
+              calibAdjN[aj]++;
+              if (s.status === 'win') calibAdjW[aj]++;
+            }
           }
           const r = s.regime4h;
           const g = !r || r === 'FLAT'
@@ -859,6 +882,11 @@ export class MemoryStore {
       n: calibN[i],
       acc: calibN[i] >= 3 ? calibW[i] / calibN[i] : null,
     }));
+    const calibAdj: CalibBucket[] = CALIB_BUCKETS.map((b, i) => ({
+      label: b.label,
+      n: calibAdjN[i],
+      acc: calibAdjN[i] >= 3 ? calibAdjW[i] / calibAdjN[i] : null,
+    }));
     const regimeAgg = {
       aligned: { n: reg.aligned.n, acc: reg.aligned.n >= 3 ? reg.aligned.w / reg.aligned.n : null },
       counter: { n: reg.counter.n, acc: reg.counter.n >= 3 ? reg.counter.w / reg.counter.n : null },
@@ -880,6 +908,7 @@ export class MemoryStore {
       lossPost,
       gate,
       calib,
+      calibAdj,
       regime: regimeAgg,
       perCoin,
       updatedAt: data!.updatedAt,
@@ -894,6 +923,28 @@ export class MemoryStore {
       if (mem) all.push(...mem.signals.slice(-count));
     }
     return all.sort((a, b) => b.time - a.time).slice(0, count);
+  }
+
+  /**
+   * طبقة الفهم: استنتاج حالة الفهم من كل ذاكرة النموذج (المنطق النقي في lib/insight.ts)
+   * وتخزينها داخل memory.json — تُستدعى مرة واحدة في نهاية كل دورة جمع.
+   */
+  static async deriveInsightsNow(): Promise<InsightState> {
+    await this.ready();
+    const all: MemSignal[] = [];
+    for (const coin of COINS) {
+      const mem = data!.coins[coin.symbol];
+      if (mem) all.push(...mem.signals);
+    }
+    const state: InsightState = { at: Date.now(), ...deriveInsights(all, FEE_PCT) };
+    data!.insights = state;
+    await persist(true);
+    return state;
+  }
+
+  /** آخر حالة فهم مخزنة (للواجهة وAPI) — null قبل أول دورة استنتاج */
+  static currentInsights(): InsightState | null {
+    return data?.insights ?? null;
   }
 
   /** بطاقة ارتباط الذاكرة بالنموذج (للواجهة والتوثيق) */
@@ -946,6 +997,7 @@ export class MemoryStore {
     L.push(`| مصنف الهبوط | ${M.dropClassifier} |`);
     L.push(`| تشريح الخسارة | ${M.lossPostmortem} |`);
     L.push(`| بوابة التوقع الصافي | ${M.evGate ?? '—'} |`);
+    L.push(`| طبقة الفهم | ${M.insights ?? '—'} |`);
     L.push(`| النموذج المدقق المرتبط | ${M.validatedModel} — ${M.validationDoc} |`);
     L.push(`| مصدر البيانات | ${M.dataSource} |`);
     L.push('');
@@ -975,7 +1027,7 @@ export class MemoryStore {
       `| دقة مصنف الهبوط | فرصة ${g.drop.oppOk}/${g.drop.oppTotal} · انهيار ${g.drop.collOk}/${g.drop.collTotal} |`
     );
     L.push(
-      `| تشريح الخسائر (فرصة / هبوط حاد / تدهور / تشوش) | ${g.lossPost.recover} / ${g.lossPost.plunge} / ${g.lossPost.deteriorate} / ${g.lossPost.chop} من ${g.lossPost.n} مشرَّحة |`
+      `| تشريح الخسائر (فرصة / هبوط حاد / تدهور / تشوش) | ${g.lossPost.recover} / ${g.lossPost.plunge} / ${g.lossPost.deteriorate} / ${g.lossPost.chop} من ${g.lossPost.n} مشرّحة |`
     );
     L.push('');
     L.push('## الدقة لكل عملة');
@@ -1003,6 +1055,25 @@ export class MemoryStore {
       L.push(`| ${b.label} | ${b.n} | ${pct(b.acc)} |`);
     }
     L.push('');
+    const calibAdjTotal = g.calibAdj.reduce((a, b) => a + b.n, 0);
+    if (calibAdjTotal > 0) {
+      L.push('## معايرة المعايرة: هل الثقة المعايرة نفسها تصدق؟');
+      L.push('');
+      L.push(
+        '> طبقة الفهم تسجل مع كل إشارة جديدة احتمال النجاح المقيس من السجل قبله (confAdj — انكماش تجريبي بيزي).'
+      );
+      L.push(
+        '> هذا الجدول يقيس دقة confAdj نفسها على النتائج الفعلية — إذا صدقت، صارت الثقة المعايرة مدخل قرار جاهزاً بالدليل لا بالافتراض.'
+      );
+      L.push('');
+      L.push('| نطاق الثقة المعايرة | إشارات محسومة | الدقة الفعلية |');
+      L.push('| --- | --- | --- |');
+      for (const b of g.calibAdj) {
+        if (b.n === 0) continue;
+        L.push(`| ${b.label} | ${b.n} | ${pct(b.acc)} |`);
+      }
+      L.push('');
+    }
     L.push('## بوابة التوقع الصافي (مراقبة الجدوى — meta-labeling)');
     L.push('');
     L.push(
@@ -1048,6 +1119,31 @@ export class MemoryStore {
       `| أحكام التسجيل الحية المخزنة | مسموح ${gatePass} · محجوب ${gateBlock} · بلا عينة ${gateOpen} · قبل البوابة ${gateNone} |`
     );
     L.push('');
+    L.push('## طبقة الفهم — ماذا استنتج النموذج من ذاكرته');
+    L.push('');
+    const ins = data!.insights;
+    if (ins) {
+      L.push(
+        `> استنتاج مكتوَل آلياً من الذاكرة الخام في كل دورة جمع (آخر استنتاج: ${new Date(ins.at).toISOString()} UTC) —`
+      );
+      L.push(
+        '> lib/insight.ts دوال نقية من الإشارات المحسومة فقط: كل استنتاج يحمل دليله ورقمه وإجراءه المقترح وشدته — لا افتراضات ولا قيم يدوية.'
+      );
+      L.push('');
+      L.push(ins.summary);
+      L.push('');
+      L.push('| الشدة | المجال | الاستنتاج | الإجراء المقترح | العينة |');
+      L.push('| --- | --- | --- | --- | --- |');
+      for (const i of ins.insights) {
+        L.push(
+          `| ${severityAr(i.severity)} | ${areaAr(i.area)} | ${i.title} — ${i.detail} | ${i.action} | ${i.n} |`
+        );
+      }
+      L.push('');
+    } else {
+      L.push('> لم تُشتق حالة فهم بعد — تُستنتج في نهاية كل دورة جمع (scripts/collect-memory.ts) وتُخزن هنا وفي memory.json.');
+      L.push('');
+    }
     L.push('## الدقة حسب التوافق مع نظام 4 ساعات');
     L.push('');
     L.push(
@@ -1078,14 +1174,14 @@ export class MemoryStore {
     L.push('');
     L.push('## أحدث الإشارات المسجلة (آخر 15)');
     L.push('');
-    L.push('| الوقت (UTC) | العملة | الإشارة | الدخول | الهدف | الوقف | الثقة | النتيجة | الأثر |');
-    L.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+    L.push('| الوقت (UTC) | العملة | الإشارة | الدخول | الهدف | الوقف | الثقة | المعايرة | النتيجة | الأثر |');
+    L.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
     for (const s of recent) {
       const dec = coinDecimals(s.symbol);
       const pnl =
         s.pnlPct === undefined ? '—' : `${s.pnlPct >= 0 ? '+' : ''}${s.pnlPct.toFixed(2)}%`;
       L.push(
-        `| ${new Date(s.time).toISOString()} | ${s.symbol.replace('USDT', '')} | ${s.action === 'BUY' ? 'شراء' : 'بيع'} | ${s.entry.toFixed(dec)} | ${s.target.toFixed(dec)} | ${s.stop.toFixed(dec)} | ${Math.round(s.conf)}% | ${statusAr[s.status] ?? s.status} | ${pnl} |`
+        `| ${new Date(s.time).toISOString()} | ${s.symbol.replace('USDT', '')} | ${s.action === 'BUY' ? 'شراء' : 'بيع'} | ${s.entry.toFixed(dec)} | ${s.target.toFixed(dec)} | ${s.stop.toFixed(dec)} | ${Math.round(s.conf)}% | ${s.confAdj !== undefined ? `${s.confAdj}%` : '—'} | ${statusAr[s.status] ?? s.status} | ${pnl} |`
       );
     }
     L.push('');
