@@ -122,8 +122,11 @@ async function main() {
     );
   }
 
-  // 4+5) الحفظ الفوري ثم توليد السجل المقروء المرتبط بالنموذج
+  // 4+5) الحفظ الفوري ثم طبقة الفهم ثم توليد السجل المقروء المرتبط بالنموذج
   await MemoryStore.flush();
+  // طبقة الفهم: استنتاج ما فهمه النموذج من ذاكرته المحدثة — يُخزن في memory.json
+  // ويظهر في MEMORY.md وAPI الذاكرة. فشل الاستنتاج يفشل الدورة صراحة (لا صمت).
+  const insights = await MemoryStore.deriveInsightsNow();
   writeFileSync('data/MEMORY.md', await MemoryStore.memoryMarkdown(), 'utf8');
 
   const stats = await MemoryStore.globalStats();
@@ -145,6 +148,9 @@ async function main() {
       open: stats.open,
       gatePassed: stats.gate.passed.n,
       gateBlocked: stats.gate.blocked.n,
+      insights: insights.insights.length,
+      insightsCritical: insights.insights.filter((i) => i.severity === 'critical').length,
+      insightsWarn: insights.insights.filter((i) => i.severity === 'warn').length,
     })
   );
 }
