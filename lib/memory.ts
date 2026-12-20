@@ -12,6 +12,7 @@ import {
 } from './learning';
 import { STRATEGY_VALIDATION } from './strategy';
 import type { Regime4h } from './regime';
+import { calibrateEv, walkForwardGate, type GateSample, type GateReport, type GateVerdict } from './gate';
 import { getKlines, lastSourceOf } from './binance';
 import { COINS, coinDecimals } from './coins';
 
@@ -58,6 +59,8 @@ export interface MemSignal {
   mae?: number; // أقصى حركة معاكسة % خلال الأفق
   dropOk?: boolean; // هل صدق تصنيف سياق الهبوط بعد الحسم؟
   regime4h?: Regime4h; // نظام 4 ساعات لحظة الإصدار (بوابة الاتجاه الأعلى)
+  ev?: number; // التوقع الصافي المتوقع لحظة التسجيل (من معايرة السجل المحسوم قبله)
+  gate?: GateVerdict; // حكم بوابة التوقع الصافي لحظة التسجيل — يُسجل دائماً للقياس المضاد
   afterLoss?: LossPostmortem; // تشريح الخسارة: ماذا حدث فعلاً بعد خروج الوقف؟
 }
 
@@ -151,6 +154,7 @@ export interface MemoryModelMeta {
   learning: string;
   dropClassifier: string;
   lossPostmortem: string;
+  evGate?: string;
   validatedModel: string;
   validationDoc: string;
   dataSource: string;
@@ -229,6 +233,8 @@ const MODEL_META: MemoryModelMeta = {
     'مصنف سياق الهبوط (فرصة صحية / تصحيح / تشوش / انهيار) — دقته تُقاس من النتائج الفعلية عبر dropOk',
   lossPostmortem:
     'تشريح الخسارة بعد خروج الوقف (8 شموع متابعة): فرصة حقيقية ارتدت / هبوط حاد استمر / تدهور بطيء / تشوش — يتراكم لقياس ضيق الوقف وجودة الانخفاضات',
+  evGate:
+    'بوابة التوقع الصافي (meta-labeling) — قياس دائم: معايرة empirical-Bayes للثقة ومراقبة هل توقّع الإشارة يغطي رسوم 0.2% (حكم walk-forward بلا تسريب) — لا حجب تنفيذي منها حتى يثبت التقرير أن المسموح يتفوق صافياً',
   validatedModel: STRATEGY_VALIDATION.model,
   validationDoc: 'docs/validation-2026-12.md',
   dataSource:
@@ -555,6 +561,23 @@ function btcDropAt(map: Map<number, number> | undefined, t: number): number | un
   return ((now - prev) / prev) * 100;
 }
 
+/**
+ * كل الإشارات المحسومة عبر كل العملات — عينة معايرة بوابة التوقع الصافي.
+ * تُستدعى بعد تهيئة الذاكرة فقط: لحظة تسجيل إشارة جديدة (العارض السابق طبيعياً)
+ * وفي التقييم التاريخي الشامل (walk-forward بترتيب لحظات الحسم).
+ */
+function allResolvedSamples(): GateSample[] {
+  const out: GateSample[] = [];
+  for (const cm of Object.values(data!.coins)) {
+    for (const s of cm.signals) {
+      if ((s.status === 'win' || s.status === 'loss') && s.pnlPct !== undefined && s.exitTime !== undefined) {
+        out.push({ conf: s.conf, pnlPct: s.pnlPct, exitTime: s.exitTime });
+      }
+    }
+  }
+  return out;
+}
+
 export class MemoryStore {
   /** ضبط مزود نظام 4 ساعات قبل التهيئة (استدعاء واحد من مجمع الذاكرة) */
   static setRegimeProvider(p: RegimeProvider | null) {
@@ -690,6 +713,9 @@ export class MemoryStore {
       Date.now() - lastSigTime >= COOLDOWN_MS
     ) {
       const lastCandle = candles[candles.length - 1];
+      // بوابة التوقع الصافي: الحكم لحظة التسجيل من معايرة السجل المحسوم قبله فقط —
+      // الإشارة تُسجل دائماً مع حكمها (مسموح/محجوب/بلا عينة) للقياس المضاد الدائم
+      const gateEst = calibrateEv(allResolvedSamples(), dec.confidence, FEE_PCT);
       const sig: MemSignal = {
         id: `${symbol}-${lastCandle.t}`,
         symbol,
@@ -705,6 +731,8 @@ export class MemoryStore {
         ctx: ctxSnap(dec),
         // لقطة النظام: من المزود صراحة أو من القرار — تُسجل دائماً حتى مع الحجب معطل
         ...((regime4h ?? dec.regime) ? { regime4h: (regime4h ?? dec.regime)! } : {}),
+        ev: r3(gateEst.ev),
+        gate: gateEst.verdict,
       };
       // إزالة إشارة قديمة بنفس الطابع الزمني (تفادي التكرار)
       mem.signals = mem.signals.filter((s) => s.id !== sig.id);
@@ -819,6 +847,8 @@ export class MemoryStore {
       lossPost.n += st.lossPost.n;
       perCoin.push({ symbol: coin.symbol, stats: st });
     }
+    // تقييم البوابة تاريخياً على السجل الكامل — walk-forward بلا تسريب مستقبلي
+    const gate = walkForwardGate(allResolvedSamples(), FEE_PCT);
     const decided = wins + losses;
     const accuracy = decided > 0 ? wins / decided : null;
     const profitFactor = sumLoss > 0 ? r2(sumWin / sumLoss) : null;
@@ -848,6 +878,7 @@ export class MemoryStore {
       expectancyNet,
       drop,
       lossPost,
+      gate,
       calib,
       regime: regimeAgg,
       perCoin,
@@ -914,6 +945,7 @@ export class MemoryStore {
     L.push(`| حلقة التدريب الذاتي | ${M.learning} |`);
     L.push(`| مصنف الهبوط | ${M.dropClassifier} |`);
     L.push(`| تشريح الخسارة | ${M.lossPostmortem} |`);
+    L.push(`| بوابة التوقع الصافي | ${M.evGate ?? '—'} |`);
     L.push(`| النموذج المدقق المرتبط | ${M.validatedModel} — ${M.validationDoc} |`);
     L.push(`| مصدر البيانات | ${M.dataSource} |`);
     L.push('');
@@ -970,6 +1002,51 @@ export class MemoryStore {
     for (const b of g.calib) {
       L.push(`| ${b.label} | ${b.n} | ${pct(b.acc)} |`);
     }
+    L.push('');
+    L.push('## بوابة التوقع الصافي (مراقبة الجدوى — meta-labeling)');
+    L.push('');
+    L.push(
+      '> المنهجية (López de Prado — meta-labeling): النموذج يصدر الإشارة، والبوابة تقيس من السجل الفعلي',
+      '> احتمال صدق كل نطاق ثقة (معايرة empirical-Bayes منكمشة نحو المعدل الأساسي — صارمة مع العينات الصغيرة)',
+      '> وتقيس هل توقّع الصفقة يغطي رسومه. دورها الآن مراقبة جدوى دائمة لا حجب تنفيذي:'
+    );
+    L.push(
+      '> القياس الأول على السجل أظهر أن الرسم الثابت أكبر من حافة كل الإشارات مهما اختيرت — فالحجب',
+      '> التنفيذي لا يُفعّل حتى يثبت هذا التقرير أن «المسموح» يتفوق صافياً على «المحجوب». حجب التنفيذ',
+      '> الفعلي اليوم هو فقط بوابة أدلة الورقي (صفقات كل عملة نفسها) في محرك التداول الورقي.'
+    );
+    L.push(
+      '> التقييم walk-forward: كل إشارة حُكم عليها بمعايرة مبنية من المحسوم قبلها فقط — لا تسريب مستقبلي،',
+      '> وكل إشارة جديدة تحمل حكمها لحظة التسجيل (حقول ev وgate في memory.json) للقياس المضاد الدائم.'
+    );
+    L.push('');
+    L.push('| البند | القيمة |');
+    L.push('| --- | --- |');
+    L.push(
+      `| جاهزية البوابة | ${g.gate.resolved >= g.gate.minResolved ? 'جاهزة' : 'قبل اكتمال العينة'} — ${g.gate.resolved} محسومة (الحد ${g.gate.minResolved}) · انكماش α=${g.gate.alpha} |`
+    );
+    L.push(
+      `| مسموح البوابة (لو طبّقت تاريخياً) | ${g.gate.passed.n} صفقة — متوسط صافي ${n2(g.gate.passed.netAvg, 3)}% · مجموع ${n2(g.gate.passed.netSum, 2)}% |`
+    );
+    L.push(
+      `| محجوب البوابة | ${g.gate.blocked.n} صفقة — متوسط صافي ${n2(g.gate.blocked.netAvg, 3)}% · مجموع ${n2(g.gate.blocked.netSum, 2)}% |`
+    );
+    L.push(`| قبل اكتمال العينة (بلا حكم) | ${g.gate.open} |`);
+    let gatePass = 0;
+    let gateBlock = 0;
+    let gateOpen = 0;
+    let gateNone = 0;
+    for (const cm of Object.values(data!.coins)) {
+      for (const s of cm.signals) {
+        if (!s.gate) gateNone++;
+        else if (s.gate === 'pass') gatePass++;
+        else if (s.gate === 'block') gateBlock++;
+        else gateOpen++;
+      }
+    }
+    L.push(
+      `| أحكام التسجيل الحية المخزنة | مسموح ${gatePass} · محجوب ${gateBlock} · بلا عينة ${gateOpen} · قبل البوابة ${gateNone} |`
+    );
     L.push('');
     L.push('## الدقة حسب التوافق مع نظام 4 ساعات');
     L.push('');
