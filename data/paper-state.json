@@ -1,7 +1,7 @@
 {
   "version": 1,
   "startAt": 1797335719867,
-  "balance": 8062.315055193448,
+  "balance": 9026.617644153946,
   "positions": [
     {
       "symbol": "DOGEUSDT",
@@ -9,13 +9,6 @@
       "entryT": 1797782400000,
       "entryPrice": 0.04922,
       "alloc": 927.2392931737747
-    },
-    {
-      "symbol": "SOLUSDT",
-      "side": "SHORT",
-      "entryT": 1797825600000,
-      "entryPrice": 58.98,
-      "alloc": 969.5293020305844
     }
   ],
   "trades": [
@@ -109,18 +102,31 @@
       "bars": 1,
       "win": false,
       "pnlUsd": -10.389275071752522
+    },
+    {
+      "symbol": "SOLUSDT",
+      "side": "SHORT",
+      "entryT": 1797825600000,
+      "entryPrice": 58.98,
+      "exitT": 1797840000000,
+      "exitPrice": 59.18,
+      "grossPct": -0.33909799932180884,
+      "netPct": -0.5390979993218088,
+      "bars": 1,
+      "win": false,
+      "pnlUsd": -5.2267130700855775
     }
   ],
   "lastFlipT": {
     "BTCUSDT": 1794182400000,
     "ETHUSDT": 1797278400000,
-    "BNBUSDT": 1797811200000,
-    "SOLUSDT": 1797825600000,
+    "BNBUSDT": 1797840000000,
+    "SOLUSDT": 1797840000000,
     "XRPUSDT": 1797667200000,
     "ADAUSDT": 1797624000000,
     "DOGEUSDT": 1797782400000,
     "TRXUSDT": 1797624000000
   },
-  "updatedAt": 1797837897118,
+  "updatedAt": 1797841224680,
   "equityPeak": 10000
 }
