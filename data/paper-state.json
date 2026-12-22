@@ -1,7 +1,7 @@
 {
   "version": 1,
   "startAt": 1797335719867,
-  "balance": 8034.042014639679,
+  "balance": 7066.170215819125,
   "positions": [
     {
       "symbol": "BNBUSDT",
@@ -16,6 +16,13 @@
       "entryT": 1797926400000,
       "entryPrice": 0.04707,
       "alloc": 966.1393626257523
+    },
+    {
+      "symbol": "TRXUSDT",
+      "side": "SHORT",
+      "entryT": 1797940800000,
+      "entryPrice": 0.2788,
+      "alloc": 967.8717988205542
     }
   ],
   "trades": [
@@ -184,8 +191,8 @@
     "XRPUSDT": 1797667200000,
     "ADAUSDT": 1797624000000,
     "DOGEUSDT": 1797926400000,
-    "TRXUSDT": 1797926400000
+    "TRXUSDT": 1797940800000
   },
-  "updatedAt": 1797937912919,
+  "updatedAt": 1797941247361,
   "equityPeak": 10000
 }
