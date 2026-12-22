@@ -68,12 +68,13 @@ function summaryLine(
   winRatePct: number | null,
   pf: number | null,
   balance: number,
+  equity: number,
   positions: number,
   changed: boolean
 ): string {
   const wr = winRatePct === null ? 'NA' : winRatePct.toFixed(1);
   const p = pf === null ? 'NA' : pf.toFixed(2);
-  const raw = `ev=${eventsCount} trades=${trades} wr=${wr} pf=${p} bal=${balance.toFixed(2)} pos=${positions} changed=${changed ? 'yes' : 'no'}`;
+  const raw = `ev=${eventsCount} trades=${trades} wr=${wr} pf=${p} eq=${equity.toFixed(2)} bal=${balance.toFixed(2)} pos=${positions} changed=${changed ? 'yes' : 'no'}`;
   return raw.replace(/[^A-Za-z0-9._=% ]/g, '');
 }
 
@@ -136,6 +137,12 @@ async function main(): Promise<void> {
   const stats = computeStats(state.trades);
   const changed = prev ? canon(withoutStamp(prev)) !== canon(withoutStamp(state)) : true;
 
+  // الإجمالي الحقيقي للحساب (equity) = الرصيد غير المستثمر + رأس المال المقيَّد في المراكز
+  // المفتوحة. عرض «الرصيد الحر» وحده في عنوان المزامنة ضلَّل قراءة الخسارة: انخفاضه
+  // معظمه نقل مال إلى مركز جديد لا خسارة. المراكز هنا عند التكلفة؛ الحركة غير المحققة
+  // تظهر في السجل عند الإغلاق الفعلي.
+  const equity = state.balance + state.positions.reduce((a, p) => a + p.alloc, 0);
+
   // كتابة الحالة دائماً — الطابع الزمني يتجدد فتظهر كل مزامنة في سجل التثبيتات
   mkdirSync(dirname(absPath), { recursive: true });
   writeFileSync(absPath, JSON.stringify(state, null, 2) + '\n', 'utf8');
@@ -143,7 +150,7 @@ async function main(): Promise<void> {
   for (const ev of events) console.log(`حركة: ${ev.text}`);
   const wr = stats.winRatePct === null ? '—' : `${stats.winRatePct.toFixed(1)}%`;
   console.log(
-    `الحالة: ${stats.trades} صفقة مغلقة (نجاح ${wr}) · رصيد $${state.balance.toFixed(2)} · ` +
+    `الحالة: ${stats.trades} صفقة مغلقة (نجاح ${wr}) · الإجمالي $${equity.toFixed(2)} · رصيد حر $${state.balance.toFixed(2)} · ` +
       `${state.positions.length} مراكز مفتوحة · بدأ الحساب ${new Date(state.startAt).toISOString()}`
   );
   console.log(`تغيير حقيقي في الحالة: ${changed ? 'نعم' : 'لا (طابع زمني فقط)'}`);
@@ -160,6 +167,7 @@ async function main(): Promise<void> {
           stats.winRatePct,
           stats.pf,
           state.balance,
+          equity,
           state.positions.length,
           changed
         ) +
@@ -175,7 +183,8 @@ async function main(): Promise<void> {
         '',
         `- العملات المعالجة: ${coins.length} من ${COINS.length}`,
         `- الصفقات المغلقة: ${stats.trades} (نجاح ${wr} · PF ${stats.pf === null ? '—' : stats.pf.toFixed(2)})`,
-        `- الرصيد: $${state.balance.toFixed(2)} من $${PAPER_START_BALANCE.toLocaleString('en-US')}`,
+        `- الإجمالي (رصيد + مراكز مقيَّدة): $${equity.toFixed(2)} من $${PAPER_START_BALANCE.toLocaleString('en-US')}`,
+        `- الرصيد الحر (غير المستثمر): $${state.balance.toFixed(2)}`,
         `- مراكز مفتوحة: ${state.positions.length}`,
         `- حركات هذه المزامنة: ${events.length}`,
         `- الهدف المعتمد: نجاح ≥ ${PAPER_TARGET_WINRATE}% خلال ${PAPER_GATE_WEEKS} أسابيع — القياس يجري تلقائياً بلا تدخل`,
