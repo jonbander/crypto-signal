@@ -1,7 +1,7 @@
 {
   "version": 1,
   "startAt": 1797335719867,
-  "balance": 4555.211354041708,
+  "balance": 8288.81097635624,
   "positions": [
     {
       "symbol": "ADAUSDT",
@@ -11,39 +11,11 @@
       "alloc": 638.4160810395206
     },
     {
-      "symbol": "BNBUSDT",
-      "side": "SHORT",
-      "entryT": 1798142400000,
-      "entryPrice": 457.6,
-      "alloc": 950.8562806379518
-    },
-    {
       "symbol": "DOGEUSDT",
       "side": "SHORT",
       "entryT": 1798142400000,
       "entryPrice": 0.04931,
       "alloc": 924.2470491850977
-    },
-    {
-      "symbol": "ETHUSDT",
-      "side": "SHORT",
-      "entryT": 1798142400000,
-      "entryPrice": 1534,
-      "alloc": 943.0592274529415
-    },
-    {
-      "symbol": "SOLUSDT",
-      "side": "SHORT",
-      "entryT": 1798142400000,
-      "entryPrice": 59.8,
-      "alloc": 950.0648840961206
-    },
-    {
-      "symbol": "XRPUSDT",
-      "side": "SHORT",
-      "entryT": 1798142400000,
-      "entryPrice": 0.7976,
-      "alloc": 976.0285315692057
     }
   ],
   "trades": [
@@ -267,18 +239,70 @@
       "bars": 10,
       "win": false,
       "pnlUsd": -24.84806021247487
+    },
+    {
+      "symbol": "BNBUSDT",
+      "side": "SHORT",
+      "entryT": 1798142400000,
+      "entryPrice": 457.6,
+      "exitT": 1798171200000,
+      "exitPrice": 465.7,
+      "grossPct": -1.7701048951048874,
+      "netPct": -1.9701048951048874,
+      "bars": 2,
+      "win": false,
+      "pnlUsd": -18.732866130260554
+    },
+    {
+      "symbol": "ETHUSDT",
+      "side": "SHORT",
+      "entryT": 1798142400000,
+      "entryPrice": 1534,
+      "exitT": 1798171200000,
+      "exitPrice": 1565,
+      "grossPct": -2.0208604954367666,
+      "netPct": -2.220860495436767,
+      "bars": 2,
+      "win": false,
+      "pnlUsd": -20.944029831073543
+    },
+    {
+      "symbol": "SOLUSDT",
+      "side": "SHORT",
+      "entryT": 1798142400000,
+      "entryPrice": 59.8,
+      "exitT": 1798171200000,
+      "exitPrice": 61.49,
+      "grossPct": -2.8260869565217472,
+      "netPct": -3.0260869565217474,
+      "bars": 2,
+      "win": false,
+      "pnlUsd": -28.749789536126162
+    },
+    {
+      "symbol": "XRPUSDT",
+      "side": "SHORT",
+      "entryT": 1798142400000,
+      "entryPrice": 0.7976,
+      "exitT": 1798171200000,
+      "exitPrice": 0.8107,
+      "grossPct": -1.6424272818455365,
+      "netPct": -1.8424272818455365,
+      "bars": 2,
+      "win": false,
+      "pnlUsd": -17.98261594422742
     }
   ],
   "lastFlipT": {
     "BTCUSDT": 1794182400000,
-    "ETHUSDT": 1798142400000,
-    "BNBUSDT": 1798142400000,
-    "SOLUSDT": 1798142400000,
-    "XRPUSDT": 1798142400000,
+    "ETHUSDT": 1798171200000,
+    "BNBUSDT": 1798171200000,
+    "SOLUSDT": 1798171200000,
+    "XRPUSDT": 1798171200000,
     "ADAUSDT": 1797984000000,
     "DOGEUSDT": 1798142400000,
     "TRXUSDT": 1798084800000
   },
-  "updatedAt": 1798167953717,
+  "updatedAt": 1798171281586,
   "equityPeak": 10000
 }
