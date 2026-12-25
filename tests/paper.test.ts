@@ -8,8 +8,10 @@ import {
   parseImportedPaper,
   reconcilePaper,
   computeStats,
+  groupStats,
   perCoinStats,
   equityPoints,
+  AB_EXPERIMENT,
   PAPER_FEES_PCT,
   PAPER_START_BALANCE,
   PAPER_QUAL_MIN_TRADES,
@@ -367,5 +369,132 @@ describe('الإحصاءات والأهلية', () => {
 
   it('بوابة الأسابيع المعتمدة = 12 (ممددة لتغطية تعدد المصادر)', () => {
     assert.equal(PAPER_GATE_WEEKS, 12);
+  });
+});
+
+describe('تجربة أفق الرابح (A/B)', () => {
+  it('التجربة مفعلة بثابت صريح', () => {
+    assert.equal(AB_EXPERIMENT, true);
+  });
+
+  it('التوزيع التبادلي الصارم: أول مركز A وثاني مركز B', () => {
+    const prev = createPaper(T0);
+    const a = coinView('AAAUSDT', [flip(T0 + BAR, 'LONG', 100)]);
+    const b = coinView('BBBUSDT', [flip(T0 + BAR, 'LONG', 100)]);
+    const { state } = reconcilePaper(prev, [a, b], T0 + 2 * BAR);
+    assert.equal(state.positions.length, 2);
+    assert.equal(state.positions.find((p) => p.symbol === 'AAAUSDT')!.group, 'A');
+    assert.equal(state.positions.find((p) => p.symbol === 'BBBUSDT')!.group, 'B');
+  });
+
+  it('مجموعة B: تغيير FLAT وهو رابح يعلّق الإغلاق مرة واحدة ويخرج عند التغيير التالي', () => {
+    const prev = createPaper(T0);
+    const filler = coinView('AAAUSDT', [flip(T0 + BAR, 'LONG', 100)]); // أول مركز → A
+    const c = coinView('BBBUSDT', [
+      flip(T0 + BAR, 'LONG', 100), // ثاني مركز → B
+      flip(T0 + 2 * BAR, 'FLAT', 110), // رابح عند FLAT → تمديد (لا إغلاق)
+      flip(T0 + 3 * BAR, 'FLAT', 105), // التغيير التالي → إغلاق نهائي
+    ]);
+    const { state, events } = reconcilePaper(prev, [filler, c], T0 + 4 * BAR);
+    assert.equal(events.some((e) => e.kind === 'extend'), true);
+    assert.equal(state.trades.length, 1);
+    const tr = state.trades[0];
+    assert.equal(tr.group, 'B');
+    assert.equal(tr.extended, true);
+    assert.ok(approx(tr.grossPct, 5)); // خرج عند 105 لا 110 — الأفق الأطول يعني سعراً لاحقاً
+    assert.ok(approx(tr.netPct, 5 - PAPER_FEES_PCT));
+    assert.equal(tr.bars, 2); // احتفظ شمعتين بدل واحدة — الأفق تضاعف
+  });
+
+  it('مجموعة B: الخاسر يخرج عند أول تغيير — الوقف لم يُمَس', () => {
+    const prev = createPaper(T0);
+    const filler = coinView('AAAUSDT', [flip(T0 + BAR, 'LONG', 100)]); // → A
+    const c = coinView('BBBUSDT', [
+      flip(T0 + BAR, 'LONG', 100), // → B
+      flip(T0 + 2 * BAR, 'FLAT', 90), // خاسر عند FLAT → إغلاق فوري كالأساس
+    ]);
+    const { state, events } = reconcilePaper(prev, [filler, c], T0 + 3 * BAR);
+    assert.equal(events.some((e) => e.kind === 'extend'), false);
+    assert.equal(state.trades.length, 1);
+    const tr = state.trades[0];
+    assert.equal(tr.group, 'B');
+    assert.ok(!('extended' in tr));
+    assert.ok(tr.netPct < 0);
+    assert.equal(tr.bars, 1);
+  });
+
+  it('الانعكاس المعاكس يغلق الرابح دائماً حتى في B (خروج اتجاهي لا تمديد)', () => {
+    const prev = createPaper(T0);
+    const filler = coinView('AAAUSDT', [flip(T0 + BAR, 'LONG', 100)]);
+    const c = coinView('BBBUSDT', [
+      flip(T0 + BAR, 'LONG', 100), // → B
+      flip(T0 + 2 * BAR, 'SHORT', 110), // انعكاس معاكس وهو رابح → إغلاق فوري
+    ]);
+    const { state, events } = reconcilePaper(prev, [filler, c], T0 + 3 * BAR);
+    assert.equal(events.some((e) => e.kind === 'extend'), false);
+    assert.equal(state.trades.length, 1);
+    assert.ok(approx(state.trades[0].grossPct, 10));
+    assert.equal(state.trades[0].group, 'B');
+  });
+
+  it('مجموعة A تسلك القاعدة الحالية: إغلاق عند أول FLAT رابح بلا تمديد', () => {
+    const prev = createPaper(T0);
+    const c = coinView('TESTUSDT', [
+      flip(T0 + BAR, 'LONG', 100), // أول مركز → A
+      flip(T0 + 2 * BAR, 'FLAT', 110), // رابح → إغلاق فوري (سلوك الأساس)
+    ]);
+    const { state, events } = reconcilePaper(prev, [c], T0 + 3 * BAR);
+    assert.equal(events.some((e) => e.kind === 'extend'), false);
+    assert.equal(state.trades.length, 1);
+    assert.equal(state.trades[0].group, 'A');
+    assert.ok(approx(state.trades[0].grossPct, 10));
+    assert.ok(!('extended' in state.trades[0]));
+  });
+
+  it('التمديد مرة واحدة لكل مركز: بعد استهلاكه يغلق عند أي تغيير حتى لو رابح', () => {
+    const prev = createPaper(T0);
+    const filler = coinView('AAAUSDT', [flip(T0 + BAR, 'LONG', 100)]);
+    const c = coinView('BBBUSDT', [
+      flip(T0 + BAR, 'LONG', 100), // → B
+      flip(T0 + 2 * BAR, 'FLAT', 110), // تمديد أول
+      flip(T0 + 3 * BAR, 'FLAT', 112), // بعد التمديد: إغلاق فوري رغم الربح
+    ]);
+    const { state, events } = reconcilePaper(prev, [filler, c], T0 + 4 * BAR);
+    assert.equal(events.filter((e) => e.kind === 'extend').length, 1); // تمديد واحد فقط
+    assert.equal(state.trades.length, 1);
+    assert.ok(approx(state.trades[0].grossPct, 12));
+  });
+
+  it('الإغلاق التقريبي بعد فجوة السجل يستثنى من التمديد (بلا أسعار دقيقة)', () => {
+    const prev: PaperState = {
+      ...createPaper(T0),
+      positions: [
+        { symbol: 'BBBUSDT', side: 'LONG', entryT: T0 - 10 * BAR, entryPrice: 100, alloc: 1000, group: 'B' },
+      ],
+      lastFlipT: { BBBUSDT: T0 - 10 * BAR },
+    };
+    // فجوة: أقدم نقطة أبعد من آخر معالجة → مزامنة تقريبية بالسعر الحالي
+    const c = coinView('BBBUSDT', [flip(T0 + BAR, 'FLAT', 120)], { price: 120 });
+    const { state, events } = reconcilePaper(prev, [c], T0 + 2 * BAR);
+    assert.equal(events.some((e) => e.kind === 'extend'), false);
+    assert.equal(state.trades.length, 1);
+    assert.equal(state.trades[0].approx, true);
+  });
+
+  it('groupStats: توزيع الصفقات على المجموعتين وخارجها مع عدد الممددة', () => {
+    const gs = groupStats([
+      trade({ group: 'A', win: true, netPct: 1 }),
+      trade({ group: 'A', win: false, netPct: -0.5 }),
+      trade({ group: 'B', win: true, netPct: 2, extended: true }),
+      trade({ win: false, netPct: -0.2 }), // بلا علامة — ما قبل التجربة
+    ]);
+    assert.equal(gs.A!.trades, 2);
+    assert.equal(gs.A!.wins, 1);
+    assert.equal(gs.A!.losses, 1);
+    assert.ok(approx(gs.A!.netSumPct, 0.5));
+    assert.equal(gs.B!.trades, 1);
+    assert.equal(gs.B!.extendedTrades, 1);
+    assert.ok(approx(gs.B!.netSumPct, 2));
+    assert.equal(gs.untagged, 1);
   });
 });
