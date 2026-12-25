@@ -13,6 +13,10 @@
 // التخزين: localStorage على الجهاز + تصدير/استيراد JSON احتياطياً.
 // لا يُعاد بناء صفقات سابقة على بدء الحساب — العدّاد يبدأ من لحظة الإنشاء
 // حتى يبقى القياس مستقبلياً نزيهالاً بلا انتقاء رجعي.
+//
+// تجربة أفق الرابح (A/B) — في هذا المحرك الورقي فقط (لا تلمس محرك التوصيات ولا
+// البوابات): المجموعة الأساس (A) تسلك القاعدة الحالية حرفياً، والمجموعة التجريبية
+// (B) تمنح الرابح فترة تمديد واحدة عند أول تغيير إلى FLAT وهو رابح. الوقف لم يُمَس.
 
 import type { StrategyCoinView, StrategyFlipView } from '../components/types';
 
@@ -35,6 +39,29 @@ export const PAPER_MIN_SAMPLES = 5; // أدنى عدد صفقات لعرض إح�
 export const PAPER_QUAL_MIN_TRADES = 30;
 export const PAPER_QUAL_MIN_PF = 1.3;
 export const PAPER_STORAGE_KEY = 'signal-paper-v1';
+
+// ---------- تجربة أفق الرابح (A/B) — المحرك الورقي فقط ----------
+/**
+ * لماذا؟ الجذر المقيس في ذاكرة النموذج: اقتصاديات الرسوم — الرابح يُصرف عند أول
+ * تغيير للحالة بينما الحركة تستطيع أبعد، والرسوم الثابتة 0.2% تلتهم الحافة
+ * (التعادل يطلب دقة 65.2% أو رابح ×1.47 بنفس الدقة). التجربة تقيس المسار الثاني
+ * بالميدان لا بالافتراض: هل أفق أطول للرابح يعيد التعادل؟
+ *
+ * التصميم في محرك انعكاس الحالة (لا هدف/وقف ثابتين هنا):
+ * - المجموعة A (أساس): الخروج عند أول تغيير للحالة — القاعدة الحالية حرفياً.
+ * - المجموعة B (تجربة): عند أول تغيير إلى FLAT والمركز رابح عنده → تعليق الإغلاق
+ *   مرة واحدة فقط (extended=true) والخروج عند التغيير التالي مهما كان — أفق
+ *   الرابح يتضاعف تقريباً (تغيّران بدل واحد).
+ * - الوقف لم يُمَس في المجموعتين: الخاسر يخرج عند أول تغيير كما هو، والانعكاس
+ *   للجهة المعاكسة يغلق دائماً حتى وهو رابح (خروج اتجاهي لا جني رابح).
+ * - الإغلاق التقريبي بعد فجوة السجل يستثنى من التمديد (بلا أسعار دقيقة لإعادة البناء).
+ * - التوزيع تبادلي صارم بترتيب فتح المراكز: عدد المراكز المفتوحة حتى الآن
+ *   (المغلقة + المفتوحة) زوجي → A، فردي → B. بلا عشوائية ولا انتقاء رجعي،
+ *   وقابل لإعادة البناء من السجل نفسه.
+ * - المراكز والصفقات الأقدم من التجربة بلا علامة تُحتسب خارج المجموعتين.
+ */
+export const AB_EXPERIMENT = true;
+export type PaperGroup = 'A' | 'B';
 
 // ---------- حمايات الخبراء (مستوحاة من منظومة Protections في freqtrade) ----------
 // الفكرة: النموذج المدقق يحدد *متى يدخل ويخرج*، والحمايات تحدد *متى لا يُسمح بدخول جديد*.
@@ -64,6 +91,8 @@ export interface PaperPosition {
   entryT: number;
   entryPrice: number;
   alloc: number; // المبلغ المخصص من الرصيد بالدولار
+  group?: PaperGroup; // مجموعة تجربة أفق الرابح — ما قبل التجربة بلا علامة
+  extended?: boolean; // مجموعة B: استُهلك تمديد أفق الرابح (تمديد واحد لكل مركز)
 }
 
 export interface PaperTrade {
@@ -79,6 +108,8 @@ export interface PaperTrade {
   win: boolean;
   pnlUsd: number;
   approx?: boolean; // إغلاق تقريبي بعد فجوة في السجل
+  group?: PaperGroup; // مجموعة التجربة — بلا علامة للصفقات الأقدم منها
+  extended?: boolean; // صحيح إذا استخدم الرابح تمديد أفق التجربة (مجموعة B)
 }
 
 export interface PaperCoinStat {
@@ -122,7 +153,7 @@ export interface PaperState {
 
 export interface PaperSyncEvent {
   symbol: string;
-  kind: 'open' | 'close' | 'approx-close' | 'block';
+  kind: 'open' | 'close' | 'approx-close' | 'block' | 'extend';
   text: string;
 }
 
@@ -319,6 +350,8 @@ export function reconcilePaper(
       win: net > 0,
       pnlUsd: pnl,
       ...(approx ? { approx: true } : {}),
+      ...(pos.group ? { group: pos.group } : {}),
+      ...(pos.extended ? { extended: true } : {}),
     });
     state.positions.splice(idx, 1);
     // القمة تتحرك صعوداً فقط — لا تُخفض بعد خسارة
@@ -327,8 +360,8 @@ export function reconcilePaper(
       symbol: sym,
       kind: approx ? 'approx-close' : 'close',
       text: `إغلاق ${sideAr(pos.side)} ${sym.replace('USDT', '')} عند ${price.toPrecision(6)}${
-        approx ? ' (تقريبي — فجوة في السجل)' : ''
-      } · ${net >= 0 ? '+' : ''}${net.toFixed(2)}%`,
+        pos.group ? ` · مجموعة ${pos.group}` : ''
+      }${approx ? ' (تقريبي — فجوة في السجل)' : ''} · ${net >= 0 ? '+' : ''}${net.toFixed(2)}%`,
     });
   };
 
@@ -388,12 +421,16 @@ export function reconcilePaper(
     // الحجم من إجمالي الحساب (لا من الرصيد المتبقي) — فلا يتغير الحجم بترتيب العملات ولا بعدد المراكز المفتوحة
     const alloc = Math.min(state.balance, (equityAt(t) * allocPct) / 100);
     if (alloc < 10) return; // رصيد متبقٍ غير كافٍ لمركز جديد
+    // توزيع تجربة أفق الرابح: عدّاد المراكز المفتوحة حتى الآن (المغلقة + المفتوحة)
+    // زوجي → A، فردي → B — تناوب صارم بترتيب التنفيذ الزمني الحقيقي (المرحلة 2)
+    const group: PaperGroup =
+      AB_EXPERIMENT && (state.trades.length + state.positions.length) % 2 === 1 ? 'B' : 'A';
     state.balance -= alloc;
-    state.positions.push({ symbol: c.symbol, side, entryT: t, entryPrice: price, alloc });
+    state.positions.push({ symbol: c.symbol, side, entryT: t, entryPrice: price, alloc, group });
     events.push({
       symbol: c.symbol,
       kind: 'open',
-      text: `فتح ${sideAr(side)} ${c.symbol.replace('USDT', '')} عند ${price.toPrecision(6)} · حجم ${allocPct.toFixed(1)}% ($${alloc.toFixed(0)})`,
+      text: `فتح ${sideAr(side)} ${c.symbol.replace('USDT', '')} عند ${price.toPrecision(6)} · حجم ${allocPct.toFixed(1)}% ($${alloc.toFixed(0)}) · مجموعة ${group}`,
     });
   };
 
@@ -443,6 +480,26 @@ export function reconcilePaper(
   pending.sort((a, b) => a.f.effT - b.f.effT || a.c.symbol.localeCompare(b.c.symbol));
   for (const { c, f } of pending) {
     if (f.side === 'FLAT') {
+      // تجربة أفق الرابح: مجموعة B ومركز رابح عند أول تغيير إلى FLAT ولم يستهلك
+      // تمديده → تعليق الإغلاق مرة واحدة والخروج عند التغيير التالي مهما كان.
+      // الخاسر يغلق فوراً كما هو (الوقف لم يُمَس)، والانعكاس المعاكس يغلق دائماً
+      // في فرع الحركة الاتجاهية أدناه، والإغلاق التقريبي بعد فجوة السجل يستثنى.
+      const pos = state.positions.find((p) => p.symbol === c.symbol);
+      if (
+        AB_EXPERIMENT &&
+        pos &&
+        pos.group === 'B' &&
+        !pos.extended &&
+        grossPct(pos.side, pos.entryPrice, f.price) > 0
+      ) {
+        pos.extended = true;
+        events.push({
+          symbol: c.symbol,
+          kind: 'extend',
+          text: `تمديد أفق الرابح (مجموعة B): تعليق إغلاق ${sideAr(pos.side)} ${c.symbol.replace('USDT', '')} الرابح (+${grossPct(pos.side, pos.entryPrice, f.price).toFixed(2)}%) عند تغيير FLAT — الخروج عند التغيير التالي`,
+        });
+        continue;
+      }
       closeAt(c.symbol, f.price, f.effT, false);
     } else {
       const pos = state.positions.find((p) => p.symbol === c.symbol);
@@ -563,6 +620,51 @@ export function coinAdmission(trades: PaperTrade[], minTrades = PAPER_MIN_SAMPLE
   const pfBad = s.pf !== null && s.pf < 1;
   const blocked = s.trades >= minTrades && (s.avgNetPct ?? 0) < 0 && pfBad;
   return { blocked, trades: s.trades, avgNetPct: s.avgNetPct, pf: s.pf };
+}
+
+/**
+ * إحصاءات كل مجموعة في تجربة أفق الرابح من الصفقات المغلقة.
+ * الصفقات بلا علامة (ما قبل تفعيل التجربة) تُحتسب خارج المجموعتين —
+ * فتبقى مقارنة A/B نظيفة على العينة المتولدة بعد التفعيل فقط.
+ */
+export interface PaperGroupStat {
+  group: PaperGroup;
+  trades: number;
+  wins: number;
+  losses: number;
+  winRatePct: number | null;
+  pf: number | null;
+  avgNetPct: number | null;
+  netSumPct: number; // الصافي التراكمي % — الأثر الصافي للمجموعة
+  avgBars: number | null;
+  extendedTrades: number; // صفقات استخدمت التمديد (مجموعة B)
+}
+
+export function groupStats(
+  trades: PaperTrade[]
+): { A: PaperGroupStat | null; B: PaperGroupStat | null; untagged: number } {
+  const build = (group: PaperGroup): PaperGroupStat | null => {
+    const arr = trades.filter((t) => t.group === group);
+    if (arr.length === 0) return null;
+    const s = computeStats(arr);
+    return {
+      group,
+      trades: s.trades,
+      wins: s.wins,
+      losses: s.losses,
+      winRatePct: s.winRatePct,
+      pf: s.pf,
+      avgNetPct: s.avgNetPct,
+      netSumPct: s.netSumPct,
+      avgBars: s.avgBars,
+      extendedTrades: arr.filter((t) => t.extended === true).length,
+    };
+  };
+  return {
+    A: build('A'),
+    B: build('B'),
+    untagged: trades.filter((t) => t.group !== 'A' && t.group !== 'B').length,
+  };
 }
 
 /** منحنى الرصيد الزمني من الصفقات المغلقة (ترتيب زمني للإغلاق) */
