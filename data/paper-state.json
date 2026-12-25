@@ -1,7 +1,7 @@
 {
   "version": 1,
   "startAt": 1797335719867,
-  "balance": 8288.81097635624,
+  "balance": 9186.65541190469,
   "positions": [
     {
       "symbol": "ADAUSDT",
@@ -9,13 +9,6 @@
       "entryT": 1797984000000,
       "entryPrice": 0.1304,
       "alloc": 638.4160810395206
-    },
-    {
-      "symbol": "DOGEUSDT",
-      "side": "SHORT",
-      "entryT": 1798142400000,
-      "entryPrice": 0.04931,
-      "alloc": 924.2470491850977
     }
   ],
   "trades": [
@@ -291,6 +284,19 @@
       "bars": 2,
       "win": false,
       "pnlUsd": -17.98261594422742
+    },
+    {
+      "symbol": "DOGEUSDT",
+      "side": "SHORT",
+      "entryT": 1798142400000,
+      "entryPrice": 0.04931,
+      "exitT": 1798185600000,
+      "exitPrice": 0.05062,
+      "grossPct": -2.656661934698841,
+      "netPct": -2.8566619346988413,
+      "bars": 3,
+      "win": false,
+      "pnlUsd": -26.40261363664796
     }
   ],
   "lastFlipT": {
@@ -300,9 +306,9 @@
     "SOLUSDT": 1798171200000,
     "XRPUSDT": 1798171200000,
     "ADAUSDT": 1797984000000,
-    "DOGEUSDT": 1798142400000,
+    "DOGEUSDT": 1798185600000,
     "TRXUSDT": 1798084800000
   },
-  "updatedAt": 1798184610110,
+  "updatedAt": 1798187941173,
   "equityPeak": 10000
 }
