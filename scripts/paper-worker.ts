@@ -7,6 +7,10 @@
 // 3) تمرير flips إلى محرك الورقي ذاته المستخدم في التطبيق (reconcilePaper في lib/paper.ts)
 //    فتُسجّل الصفقات بسعر إغلاق شمعة التغيير بدقة — لا أسعار لحظية ولا صفقات رجعية.
 //
+// تجربة أفق الرابح (A/B) تعمل داخل المحرك الورقي نفسه (lib/paper.ts) — هذا العامل
+// يقيس فقط: ملخص التثبيت وملخص الخطوة يعرضان نتائج كل مجموعة (A أساس / B تجربة)
+// حتى تُقرأ المقارنة من سجل التثبيتات مباشرة دورة بعد دورة.
+//
 // الحالة المرجعية: data/paper-state.json في المستودع. كل مزامنة تحدّثه وتُثبّت في commit
 // جديد، فيصبح سجل التثبيتات هو سجل الحياة الكامل للحساب الورقي — وهو ذاته إثبات
 // «تشغيل 12 أسبوعاً بلا تدخل» المطلوب في بوابة المرحلة 5.
@@ -23,9 +27,11 @@ import {
   parseImportedPaper,
   reconcilePaper,
   computeStats,
+  groupStats,
   PAPER_START_BALANCE,
   PAPER_TARGET_WINRATE,
   PAPER_GATE_WEEKS,
+  type PaperGroupStat,
   type PaperState,
 } from '../lib/paper';
 import type { StrategyCoinView } from '../components/types';
@@ -61,6 +67,14 @@ const withoutStamp = (s: PaperState) => {
   return rest;
 };
 
+/** مقطع مجموعة واحد في ملخص التثبيت — ASCII آمن: t الصفقات w الرابحة pf المعامل net الصافي التراكمي % */
+function groupSegment(g: PaperGroupStat | null): string {
+  if (!g) return 't0';
+  const gpf = g.pf === null ? 'NA' : g.pf.toFixed(2);
+  const net = (g.netSumPct >= 0 ? '+' : '') + g.netSumPct.toFixed(2);
+  return `t${g.trades} w${g.wins} pf${gpf} net${net}`;
+}
+
 /** سطر ملخص ASCII آمن لعنوان التثبيت */
 function summaryLine(
   eventsCount: number,
@@ -70,12 +84,13 @@ function summaryLine(
   balance: number,
   equity: number,
   positions: number,
-  changed: boolean
+  changed: boolean,
+  groups: { A: PaperGroupStat | null; B: PaperGroupStat | null; untagged: number }
 ): string {
   const wr = winRatePct === null ? 'NA' : winRatePct.toFixed(1);
   const p = pf === null ? 'NA' : pf.toFixed(2);
-  const raw = `ev=${eventsCount} trades=${trades} wr=${wr} pf=${p} eq=${equity.toFixed(2)} bal=${balance.toFixed(2)} pos=${positions} changed=${changed ? 'yes' : 'no'}`;
-  return raw.replace(/[^A-Za-z0-9._=% ]/g, '');
+  const raw = `ev=${eventsCount} trades=${trades} wr=${wr} pf=${p} eq=${equity.toFixed(2)} bal=${balance.toFixed(2)} pos=${positions} gA=${groupSegment(groups.A)} gB=${groupSegment(groups.B)} changed=${changed ? 'yes' : 'no'}`;
+  return raw.replace(/[^A-Za-z0-9._=%+ ]/g, '');
 }
 
 async function main(): Promise<void> {
@@ -119,7 +134,7 @@ async function main(): Promise<void> {
         .join(' · ')
   );
   if (coins.length === 0) {
-    throw new Error('فشل جلب البيانات لكل العملات — لن تُعدَّل الحالة في هذا التشغيل');
+    throw new Error('فشل جلب البيانات لكل العملات — لن تُعدّل الحالة في هذا التشغيل');
   }
 
   // 3) الحالة السابقة من المستودع — أو حساب جديد بخط أساس لحظة الآن (لا صفقات رجعية)
@@ -135,10 +150,11 @@ async function main(): Promise<void> {
   const { state, events } = reconcilePaper(baseline, coins, now);
 
   const stats = computeStats(state.trades);
+  const groups = groupStats(state.trades);
   const changed = prev ? canon(withoutStamp(prev)) !== canon(withoutStamp(state)) : true;
 
   // الإجمالي الحقيقي للحساب (equity) = الرصيد غير المستثمر + رأس المال المقيَّد في المراكز
-  // المفتوحة. عرض «الرصيد الحر» وحده في عنوان المزامنة ضلَّل قراءة الخسارة: انخفاضه
+  // المفتوحة. عرض «الرصيد الحر» وحده في عنوان المزامنة ضلّل قراءة الخسارة: انخفاضه
   // معظمه نقل مال إلى مركز جديد لا خسارة. المراكز هنا عند التكلفة؛ الحركة غير المحققة
   // تظهر في السجل عند الإغلاق الفعلي.
   const equity = state.balance + state.positions.reduce((a, p) => a + p.alloc, 0);
@@ -153,6 +169,11 @@ async function main(): Promise<void> {
     `الحالة: ${stats.trades} صفقة مغلقة (نجاح ${wr}) · الإجمالي $${equity.toFixed(2)} · رصيد حر $${state.balance.toFixed(2)} · ` +
       `${state.positions.length} مراكز مفتوحة · بدأ الحساب ${new Date(state.startAt).toISOString()}`
   );
+  const gLog = (label: string, g: PaperGroupStat | null) =>
+    g
+      ? `${label}: ${g.trades} صفقة · نجاح ${(g.winRatePct ?? 0).toFixed(1)}% · PF ${g.pf === null ? '—' : g.pf.toFixed(2)} · صافي ${(g.netSumPct >= 0 ? '+' : '') + g.netSumPct.toFixed(2)}%`
+      : `${label}: لا صفقات بعد`;
+  console.log(`تجربة أفق الرابح — ${gLog('المجموعة A (أساس)', groups.A)} | ${gLog('المجموعة B (تجربة)', groups.B)} | خارج المجموعتين ${groups.untagged}`);
   console.log(`تغيير حقيقي في الحالة: ${changed ? 'نعم' : 'لا (طابع زمني فقط)'}`);
 
   // ملخّص لعنوان التثبيت في GitHub Actions
@@ -169,11 +190,22 @@ async function main(): Promise<void> {
           state.balance,
           equity,
           state.positions.length,
-          changed
+          changed,
+          groups
         ) +
         '\n'
     );
   }
+  const gSum = (label: string, g: PaperGroupStat | null) =>
+    g
+      ? `- ${label}: ${g.trades} صفقة (رابحة ${g.wins} · خاسرة ${g.losses}) · نجاح ${
+          g.winRatePct === null ? '—' : g.winRatePct.toFixed(1) + '%'
+        } · PF ${g.pf === null ? '—' : g.pf.toFixed(2)} · الصافي التراكمي ${
+          (g.netSumPct >= 0 ? '+' : '') + g.netSumPct.toFixed(2)
+        }% · متوسط الأفق ${g.avgBars === null ? '—' : g.avgBars.toFixed(1) + ' شمعة'}${
+          g.extendedTrades > 0 ? ` · استخدمت التمديد ${g.extendedTrades} صفقة` : ''
+        }`
+      : `- ${label}: لا صفقات مغلقة بعد`;
   const ghSum = process.env.GITHUB_STEP_SUMMARY;
   if (ghSum) {
     appendFileSync(
@@ -188,6 +220,12 @@ async function main(): Promise<void> {
         `- مراكز مفتوحة: ${state.positions.length}`,
         `- حركات هذه المزامنة: ${events.length}`,
         `- الهدف المعتمد: نجاح ≥ ${PAPER_TARGET_WINRATE}% خلال ${PAPER_GATE_WEEKS} أسابيع — القياس يجري تلقائياً بلا تدخل`,
+        '',
+        '### تجربة أفق الرابح (A/B) — المقارنة المباشرة',
+        gSum('المجموعة A (أساس — القاعدة الحالية)', groups.A),
+        gSum('المجموعة B (تجربة — أفق الرابح أطول بتمديد واحد)', groups.B),
+        `- خارج المجموعتين (صفقات ما قبل التجربة): ${groups.untagged}`,
+        '- قراءة النتيجة: إذا تفوقت B صافياً على A عبر عينة كافية فأفق أطول للرابح يعوض اقتصاديات الرسوم — وإلا فالقاعدة الحالية أدل.',
         '',
       ].join('\n') + '\n'
     );
