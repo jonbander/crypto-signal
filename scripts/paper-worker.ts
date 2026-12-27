@@ -90,7 +90,7 @@ function summaryLine(
   const wr = winRatePct === null ? 'NA' : winRatePct.toFixed(1);
   const p = pf === null ? 'NA' : pf.toFixed(2);
   const raw = `ev=${eventsCount} trades=${trades} wr=${wr} pf=${p} eq=${equity.toFixed(2)} bal=${balance.toFixed(2)} pos=${positions} gA=${groupSegment(groups.A)} gB=${groupSegment(groups.B)} changed=${changed ? 'yes' : 'no'}`;
-  return raw.replace(/[^A-Za-z0-9._=%+ ]/g, '');
+  return raw.replace(/[^A-Za-z0-9._=%+ -]/g, '');
 }
 
 async function main(): Promise<void> {
