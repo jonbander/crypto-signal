@@ -63,6 +63,7 @@ export interface MemSignal {
   ev?: number; // التوقع الصافي المتوقع لحظة التسجيل (من معايرة السجل المحسوم قبله)
   gate?: GateVerdict; // حكم بوابة التوقع الصافي لحظة التسجيل — يُسجل دائماً للقياس المضاد
   confAdj?: number; // الثقة المعايرة (طبقة الفهم): احتمال النجاح المقيس من السجل المحسوم قبل الإصدار
+  stopExp?: StopExpGroup; // مجموعة تجربة توسيع الوقف: S0 أساس 1.5×ATR · S1 موسّع 1.75×ATR — بلا وسم = ما قبل التجربة
   afterLoss?: LossPostmortem; // تشريح الخسارة: ماذا حدث فعلاً بعد خروج الوقف؟
 }
 
@@ -142,6 +143,8 @@ export interface MemoryFile {
   model?: MemoryModelMeta;
   /** آخر حالة فهم استنتجها النموذج من ذاكرته (طبقة الفهم — lib/insight.ts) */
   insights?: InsightState;
+  /** عدّاد تناوب تجربة توسيع الوقف — يزداد مع كل إشارة موسومة؛ محصّن من قصّ الذاكرة */
+  stopExpSeq?: number;
   coins: Record<string, CoinMemory>;
 }
 
@@ -160,6 +163,7 @@ export interface MemoryModelMeta {
   lossPostmortem: string;
   evGate?: string;
   insights?: string;
+  stopExperiment?: string;
   validatedModel: string;
   validationDoc: string;
   dataSource: string;
@@ -204,6 +208,40 @@ const COOLDOWN_MS = 3 * INTERVAL_MS_15; // تهدئة بين الإشارات (4
 const POST_EXIT_BARS = 8; // نافذة تشريح الخسارة بعد الخروج (8 × 15 دقيقة = ساعتان)
 
 /**
+ * تجربة توسيع الوقف — قياس حي في طبقة تسجيل الإشارات فقط (محرك التوصيات وبواباته لم تُمَس):
+ *
+ * الدافع المقيس من تشريح الخسائر: نحو 41% من الخسائر المشرَّحة كانت «فرصاً حقيقية» ارتدت
+ * لسعر الدخول بعد خروج الوقف — وقف 1.5×ATR يستبق حركات صحيحة. طبقة الفهم اقترحت رسمياً
+ * اختبار أ/ب حي: توسيع الوقف من 1.5×ATR إلى 1.75×ATR على شريحة حية وقياس الصافي قبل التعميم.
+ *
+ * التصميم:
+ * - كل إشارة جديدة تُسجَّل بالتناوب الصارم عبر عدّاد stopExpSeq داخل memory.json نفسه:
+ *   العدّاد يزداد قبل الوسم — فردي → S0، زوجي → S1. بلا عشوائية ولا انتقاء رجعي،
+ *   والتناوب محصّن من قصّ الذاكرة (MAX_SIGNALS_PER_COIN) وإعادة تشغيل الدورات.
+ * - S0 (أساس): الوقف كما هو 1.5×ATR حرفياً — لا تغيير إطلاقاً.
+ * - S1 (تجربة): يُوسَّع الوقف فقط إلى 1.75×ATR عند التسجيل — الهدف والثقة والقرار كما هي.
+ * - الحسم والتشريح يسيران تلقائياً على الوقف المُسجَّل لكل إشارة
+ *   (evaluateSignalFromCandles وclassifyLossAfter يقرآن sig.stop المسجل).
+ * - إشارات ما قبل التجربة وإشارات البناء الأولي بلا وسم — تُحتسب خارج المجموعتين.
+ */
+export const STOP_EXPERIMENT = true;
+export const STOP_MULT_BASE = 1.5; // مضاعف الوقف الأساسي ×ATR — كما في المحرك حرفياً
+export const STOP_MULT_WIDE = 1.75; // مضاعف الوقف الموسّع ×ATR — مجموعة التجربة S1
+export type StopExpGroup = 'S0' | 'S1';
+
+/** المجموعة التالية بالتناوب الصارم من عدّاد التسجيل: فردي → S0 (الأول)، زوجي → S1 */
+export function nextStopExpGroup(seq: number): StopExpGroup {
+  return seq % 2 === 1 ? 'S0' : 'S1';
+}
+
+/** الوقف الموسّع (S1): نفس اتجاه الوقف الأساسي بمضاعف أكبر — الهدف لم يُمَس */
+export function widenedStop(action: 'BUY' | 'SELL', entry: number, baseStop: number): number {
+  const dist = Math.abs(entry - baseStop);
+  const sgn = action === 'BUY' ? -1 : 1; // شراء: الوقف تحت الدخول · بيع: فوقه
+  return entry + sgn * dist * (STOP_MULT_WIDE / STOP_MULT_BASE);
+}
+
+/**
  * بوابة نظام 4 ساعات — افتراضياً معطلة (قياس فقط).
  * اختبار أ/ب على شموع حقيقية (scripts/eval-engine.ts) أظهر أن إشارات عكس
  * الاتجاه كانت رابحة في النافذة الأخيرة، فالقرار المنهجي: لا تُفعّل بوابة
@@ -242,6 +280,8 @@ const MODEL_META: MemoryModelMeta = {
     'بوابة التوقع الصافي (meta-labeling) — قياس دائم: معايرة empirical-Bayes للثقة ومراقبة هل توقّع الإشارة يغطي رسوم 0.2% (حكم walk-forward بلا تسريب) — لا حجب تنفيذي منها حتى يثبت التقرير أن المسموح يتفوق صافياً',
   insights:
     'طبقة الفهم (lib/insight.ts) — كل دورة جمع تُشتق من الذاكرة الخام استنتاجات مقيسة: فجوة الرسوم عن التعادل، صدق نطاقات الثقة، جدوى كل عملة صافياً، ثمن الإشارات المعاكسة للنظام، بنية الخسائر، وإهدار الأهداف (MFE/MAE) — تُخزن في memory.json وتُعرض في MEMORY.md وAPI الذاكرة. مع كل إشارة جديدة تُسجل الثقة المعايرة (confAdj): احتمال النجاح المقيس من السجل المحسوم قبله (انكماش empirical-Bayes كما في البوابة)',
+  stopExperiment:
+    'تجربة توسيع الوقف (قياس حي — شرائح متناوبة): كل إشارة جديدة تُوسم S0 أساس (وقف 1.5×ATR كما هو) أو S1 تجربة (وقف موسّع 1.75×ATR والهدف كما هو) بالتناوب الصارم عبر عدّاد stopExpSeq داخل memory.json — التوسيع في طبقة التسجيل فقط: محرك التوصيات وبواباته لم تُمَس، والحسم والتشريح يسيران على الوقف المسجل لكل إشارة، ونتائج المجموعتين في جدول «تجربة توسيع الوقف» في MEMORY.md',
   validatedModel: STRATEGY_VALIDATION.model,
   validationDoc: 'docs/validation-2026-12.md',
   dataSource:
@@ -367,7 +407,7 @@ export function evaluateSignalFromCandles(sig: MemSignal, candles: Candle[]): Me
     if (adv > mae) mae = adv;
     if (sig.action === 'BUY') {
       // القاعدة المتشائمة الموحّدة (مطابقة لبروتوكول التحقق docs/validation-2026-12.md):
-      // الوقف يُفحص أولاً — فإذا لمست الشمعة الهدف والوقف معاً تُسجّل خسارة،
+      // الوقف يُفحص أولاً — فإذا لمست الشمعة الهدف والوقف معاً تُسجَّل خسارة،
       // لأن التسلسل الداخلي للسعر داخل الشمعة غير معروف ولا يُفترض التسلسل المفيد.
       if (cd.l <= sig.stop) {
         const pnl = ((sig.stop - sig.entry) / sig.entry) * 100 * dir;
@@ -467,6 +507,64 @@ export function netPnlStats(
     profitFactorNet: gl > 0 ? r2(gw / gl) : null,
     expectancyNet: r3(nets.reduce((a, x) => a + x, 0) / nets.length),
   };
+}
+
+/** إحصاءات مجموعة واحدة من تجربة توسيع الوقف (دالة نقية قابلة للاختبار) */
+export interface StopExpGroupStat {
+  group: StopExpGroup;
+  stopMult: number;
+  recorded: number;
+  decided: number;
+  wins: number;
+  losses: number;
+  accuracy: number | null;
+  avgNetPct: number | null;
+  netSumPct: number;
+  pfNet: number | null;
+  avgLossDepthPct: number | null;
+  recoverN: number;
+  recoverSharePct: number | null;
+}
+
+export function stopExpGroupStat(
+  group: StopExpGroup,
+  signals: MemSignal[]
+): StopExpGroupStat | null {
+  const arr = signals.filter((s) => s.stopExp === group);
+  if (arr.length === 0) return null;
+  const withPnl = arr.filter((s) => s.status !== 'open' && s.pnlPct !== undefined);
+  const wins = arr.filter((s) => s.status === 'win').length;
+  const losses = arr.filter((s) => s.status === 'loss').length;
+  const decided = wins + losses;
+  const nets = withPnl.map((s) => (s.pnlPct ?? 0) - FEE_PCT);
+  const gw = nets.filter((x) => x > 0).reduce((a, x) => a + x, 0);
+  const gl = nets.filter((x) => x < 0).reduce((a, x) => a - x, 0);
+  const lossArr = arr.filter((s) => s.status === 'loss');
+  const depths = lossArr.map((s) => Math.abs(s.pnlPct ?? 0));
+  const postmortemed = lossArr.filter((s) => s.afterLoss);
+  const recoverN = postmortemed.filter((s) => s.afterLoss!.tag === 'recover').length;
+  return {
+    group,
+    stopMult: group === 'S1' ? STOP_MULT_WIDE : STOP_MULT_BASE,
+    recorded: arr.length,
+    decided,
+    wins,
+    losses,
+    accuracy: decided > 0 ? wins / decided : null,
+    avgNetPct: nets.length > 0 ? r3(nets.reduce((a, x) => a + x, 0) / nets.length) : null,
+    netSumPct: r2(nets.reduce((a, x) => a + x, 0)),
+    pfNet: gl > 0 ? r2(gw / gl) : null,
+    avgLossDepthPct: depths.length > 0 ? r2(depths.reduce((a, x) => a + x, 0) / depths.length) : null,
+    recoverN,
+    recoverSharePct: postmortemed.length > 0 ? (recoverN / postmortemed.length) * 100 : null,
+  };
+}
+
+/** كل إشارات السجل عبر العملات — لعينة تجربة توسيع الوقف */
+function allSignalsFlat(): MemSignal[] {
+  const out: MemSignal[] = [];
+  for (const cm of Object.values(data!.coins)) out.push(...cm.signals);
+  return out;
 }
 
 interface CoinStats {
@@ -728,6 +826,14 @@ export class MemoryStore {
       // الثقة المعايرة (طبقة الفهم): الاحتمال المقيس من السجل قبله — null قبل اكتمال العينة
       // فلا يُخترع رقم بلا دليل، ويتراكم دليل «هل المعايرة نفسها تصدق؟» مع كل إشارة
       const confAdj = measuredConfidence(priorSamples, dec.confidence, FEE_PCT);
+      // تجربة توسيع الوقف (قياس حي — طبقة التسجيل فقط، لا تلمس المحرك ولا بواباته):
+      // تناوب صارم عبر عدّاد stopExpSeq داخل memory.json — محصّن من قصّ الذاكرة
+      // وإعادة تشغيل الدورات. إعادة تسجيل إشارة بنفس المعرف تحفظ مجموعتها الأصلية
+      // بلا تقدّم العدّاد، فلا انحياز في التوزيع.
+      const dupId = `${symbol}-${lastCandle.t}`;
+      const dupPrior = mem.signals.find((s) => s.id === dupId && s.stopExp);
+      const stopExpSeq = dupPrior ? (data!.stopExpSeq ?? 0) : (data!.stopExpSeq ?? 0) + 1;
+      const stopGroup: StopExpGroup = dupPrior?.stopExp ?? nextStopExpGroup(stopExpSeq);
       const sig: MemSignal = {
         id: `${symbol}-${lastCandle.t}`,
         symbol,
@@ -735,7 +841,11 @@ export class MemoryStore {
         time: lastCandle.t,
         entry: dec.levels.entry,
         target: dec.levels.target,
-        stop: dec.levels.stop,
+        // وقف التجربة: S1 فقط يتوسع إلى 1.75×ATR — S0 والأساس كما هي حرفياً
+        stop:
+          STOP_EXPERIMENT && stopGroup === 'S1'
+            ? widenedStop(dec.action, dec.levels.entry, dec.levels.stop)
+            : dec.levels.stop,
         conf: dec.confidence,
         status: 'open',
         reason: dec.reasons.find((r) => !r.startsWith('تقلب')) ?? '',
@@ -746,7 +856,10 @@ export class MemoryStore {
         ev: r3(gateEst.ev),
         gate: gateEst.verdict,
         ...(confAdj !== null ? { confAdj } : {}),
+        // وسم التجربة يُسجل دائماً مع الإشارة — نتائج المجموعتين تتراكم للقياس المضاد
+        ...(STOP_EXPERIMENT ? { stopExp: stopGroup } : {}),
       };
+      data!.stopExpSeq = stopExpSeq;
       // إزالة إشارة قديمة بنفس الطابع الزمني (تفادي التكرار)
       mem.signals = mem.signals.filter((s) => s.id !== sig.id);
       mem.signals.push(sig);
@@ -892,6 +1005,13 @@ export class MemoryStore {
       counter: { n: reg.counter.n, acc: reg.counter.n >= 3 ? reg.counter.w / reg.counter.n : null },
       none: { n: reg.none.n, acc: reg.none.n >= 3 ? reg.none.w / reg.none.n : null },
     };
+    // تجربة توسيع الوقف: إحصاءات المجموعتين من إشارات السجل كلها — تُعرض في MEMORY.md
+    const flatSignals = allSignalsFlat();
+    const stopExp = {
+      S0: stopExpGroupStat('S0', flatSignals),
+      S1: stopExpGroupStat('S1', flatSignals),
+      untagged: flatSignals.filter((s) => s.stopExp !== 'S0' && s.stopExp !== 'S1').length,
+    };
     return {
       wins,
       losses,
@@ -910,6 +1030,7 @@ export class MemoryStore {
       calib,
       calibAdj,
       regime: regimeAgg,
+      stopExp,
       perCoin,
       updatedAt: data!.updatedAt,
     };
@@ -998,6 +1119,7 @@ export class MemoryStore {
     L.push(`| تشريح الخسارة | ${M.lossPostmortem} |`);
     L.push(`| بوابة التوقع الصافي | ${M.evGate ?? '—'} |`);
     L.push(`| طبقة الفهم | ${M.insights ?? '—'} |`);
+    L.push(`| تجربة توسيع الوقف | ${M.stopExperiment ?? '—'} |`);
     L.push(`| النموذج المدقق المرتبط | ${M.validatedModel} — ${M.validationDoc} |`);
     L.push(`| مصدر البيانات | ${M.dataSource} |`);
     L.push('');
@@ -1171,6 +1293,32 @@ export class MemoryStore {
     L.push(`| هبوط حاد (استمر نصف مسافة الوقف أبعد) | ${g.lossPost.plunge} | الخروج أنقذ الخسارة من عمق أكبر |`);
     L.push(`| تدهور (أغلق النافذة أخفض من الخروج) | ${g.lossPost.deteriorate} | ضعف هيكلي مستمر بلا انهيار |`);
     L.push(`| تشوش (لا استمرار ولا استعادة) | ${g.lossPost.chop} | حركة عشوائية حول الوقف |`);
+    L.push('');
+    L.push('## تجربة توسيع الوقف (قياس حي — شرائح متناوبة)');
+    L.push('');
+    L.push(
+      `> الدافع المقيس: ${g.lossPost.recover} من ${g.lossPost.n} خسارة مشرّحة كانت «فرصاً حقيقية» ارتدت لسعر الدخول — وقف 1.5×ATR يستبق حركات صحيحة.`
+    );
+    L.push(
+      '> التصميم (في طبقة تسجيل الإشارات فقط — محرك التوصيات وبواباته لم تُمَس): كل إشارة جديدة تُوسم بالتناوب الصارم:',
+      '> S0 أساس بوقف 1.5×ATR كما هو · S1 بوقف موسّع 1.75×ATR والهدف كما هو. الحسم والتشريح يسيران على الوقف',
+      '> المُسجَّل لكل إشارة تلقائياً — لا عشوائية ولا انتقاء رجعي، ونتيجة كل مجموعة تتراكم هنا حتى الحكم.'
+    );
+    L.push('');
+    L.push('| المجموعة | مضاعف الوقف | مسجلة | محسومة | الدقة | متوسط صافي % | PF صافي | متوسط عمق الخسارة % | «فرصة حقيقية» من الخسائر |');
+    L.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+    const stopExpRow = (st: StopExpGroupStat | null, name: string) => {
+      if (!st) {
+        L.push(`| ${name} | — | 0 | — | — | — | — | — | — |`);
+        return;
+      }
+      L.push(
+        `| ${name} | ×${st.stopMult} | ${st.recorded} | ${st.decided} | ${pct(st.accuracy)} | ${n2(st.avgNetPct, 3)} | ${n2(st.pfNet)} | ${n2(st.avgLossDepthPct)} | ${st.recoverSharePct === null ? '—' : `${st.recoverN} (${st.recoverSharePct.toFixed(0)}%)`} |`
+      );
+    };
+    stopExpRow(g.stopExp.S0, 'S0 أساس');
+    stopExpRow(g.stopExp.S1, 'S1 تجربة');
+    L.push(`| بلا وسم (ما قبل التجربة) | ×1.5 | ${g.stopExp.untagged} | — | — | — | — | — | — |`);
     L.push('');
     L.push('## أحدث الإشارات المسجلة (آخر 15)');
     L.push('');

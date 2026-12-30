@@ -151,6 +151,8 @@ async function main() {
       insights: insights.insights.length,
       insightsCritical: insights.insights.filter((i) => i.severity === 'critical').length,
       insightsWarn: insights.insights.filter((i) => i.severity === 'warn').length,
+      stopExpS0: stats.stopExp.S0?.recorded ?? 0,
+      stopExpS1: stats.stopExp.S1?.recorded ?? 0,
     })
   );
 }
