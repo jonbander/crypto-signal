@@ -17,7 +17,8 @@
       "entryT": 1798848000000,
       "entryPrice": 0.04401,
       "alloc": 979.009509786348,
-      "group": "B"
+      "group": "B",
+      "extended": true
     }
   ],
   "trades": [
@@ -342,9 +343,9 @@
     "SOLUSDT": 1798171200000,
     "XRPUSDT": 1798228800000,
     "ADAUSDT": 1798848000000,
-    "DOGEUSDT": 1798848000000,
+    "DOGEUSDT": 1798876800000,
     "TRXUSDT": 1798084800000
   },
-  "updatedAt": 1798874625704,
+  "updatedAt": 1798877956704,
   "equityPeak": 10000
 }
