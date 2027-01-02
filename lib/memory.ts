@@ -64,6 +64,8 @@ export interface MemSignal {
   gate?: GateVerdict; // حكم بوابة التوقع الصافي لحظة التسجيل — يُسجل دائماً للقياس المضاد
   confAdj?: number; // الثقة المعايرة (طبقة الفهم): احتمال النجاح المقيس من السجل المحسوم قبل الإصدار
   stopExp?: StopExpGroup; // مجموعة تجربة توسيع الوقف: S0 أساس 1.5×ATR · S1 موسّع 1.75×ATR — بلا وسم = ما قبل التجربة
+  vzpBucket?: VzpBucket; // تجربة مناطق القيمة: فئة قرب الدخول من POC لحظة التسجيل (NEAR/MID/FAR)
+  vzpDistAtr?: number; // البعد عن POC بوحدات ATR لحظة التسجيل — الدليل الخام لفئة الوسم
   afterLoss?: LossPostmortem; // تشريح الخسارة: ماذا حدث فعلاً بعد خروج الوقف؟
 }
 
@@ -164,6 +166,7 @@ export interface MemoryModelMeta {
   evGate?: string;
   insights?: string;
   stopExperiment?: string;
+  valueZones?: string;
   validatedModel: string;
   validationDoc: string;
   dataSource: string;
@@ -242,6 +245,79 @@ export function widenedStop(action: 'BUY' | 'SELL', entry: number, baseStop: num
 }
 
 /**
+ * تجربة مناطق القيمة (VZP) — قياس شرائحي قرائي في طبقة التسجيل فقط (المحرك وبواباته لم تُمَس):
+ *
+ * الدافع: أدوات «مناطق القيمة» (Volume Profile / AVWAP / Order Flow) تحتل قمة الترتيبات
+ * الشائعة للاستراتيجيات بزعم أن القرب من نقطة التحكم (POC — أثقل شريحة سعرية بحجم التداول)
+ * يحسّن جودة الدخول. قياساتنا القائمة توحي بجودة خروج متواضعة (تحقق 0.6% من أفق 0.89%) —
+ * فالفصل بين الرأي والدليل يمر باختبار شرائحي: هل إشارات القرب من POC تتفوق صافياً؟
+ *
+ * التصميم القرائي الصارم:
+ * - كل إشارة تُوسم لحظة التسجيل ببعد |الدخول − POC| بوحدات ATR، وPOC يُحسب من ملف
+ *   حجم-السعر لآخر VZP_LOOKBACK شمعة مغلقة حتى شمعة الإشارة فقط — لا تسريب مستقبلي.
+ * - الفئات ثابتة للجميع: NEAR أقل من 0.5×ATR · MID بينهما · FAR عند 1.5×ATR وأبعد.
+ * - الوسم قرائي خالص: لا يغيّر القرار ولا الثقة ولا الهدف ولا الوقف — الفئات تُقارن
+ *   من النتائج المحسومة نفسها، وأي تفوق يصبح دليلاً لقرار محرك لاحق لا أكثر.
+ * - إشارات خارج نافذة الملف (أقدم من الشموع المتاحة) تبقى بلا وسم وتُحتسب خارج الفئات.
+ */
+export const VZP_ENABLED = true;
+export const VZP_LOOKBACK = 200; // شموع ملف حجم-السعر (200 × 15 دقيقة ≈ يومان)
+export const VZP_PRICE_BUCKETS = 48; // دقة توزيع حجم-السعر
+export const VZP_NEAR_ATR = 0.5; // حد فئة NEAR
+export const VZP_FAR_ATR = 1.5; // حد فئة FAR (ما بينهما MID)
+export type VzpBucket = 'NEAR' | 'MID' | 'FAR';
+
+/** آخر قيمة منتهية في مصفوفة مؤشر — لتفادي قيم NaN الطرفية */
+export function lastFiniteOf(arr: number[]): number {
+  for (let i = arr.length - 1; i >= 0; i--) if (isFinite(arr[i])) return arr[i];
+  return NaN;
+}
+
+/**
+ * ملف حجم-السعر وPOC: حجم كل شمعة يُوزَّع بالتساوي على شرائح السعر التي يغطيها
+ * (منخفضها → مرتفعها)، وPOC = مركز الشريحة الأثقل حجمًا. النطاق المعدوم (كل السعر
+ * في نقطة) يعيد آخر إغلاق — لا قيمة مُختلقة.
+ */
+export function pocOf(candles: Candle[], priceBuckets = VZP_PRICE_BUCKETS): number | null {
+  if (candles.length === 0 || priceBuckets <= 0) return null;
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const c of candles) {
+    if (c.l < lo) lo = c.l;
+    if (c.h > hi) hi = c.h;
+  }
+  if (!(hi > lo)) return candles[candles.length - 1].c;
+  const step = (hi - lo) / priceBuckets;
+  const vol = new Array<number>(priceBuckets).fill(0);
+  for (const c of candles) {
+    const b0 = Math.max(0, Math.min(priceBuckets - 1, Math.floor((c.l - lo) / step)));
+    const b1 = Math.max(0, Math.min(priceBuckets - 1, Math.floor((c.h - lo) / step)));
+    if (b1 < b0) continue;
+    const share = c.v / (b1 - b0 + 1);
+    for (let b = b0; b <= b1; b++) vol[b] += share;
+  }
+  let best = 0;
+  for (let b = 1; b < priceBuckets; b++) if (vol[b] > vol[best]) best = b;
+  return lo + (best + 0.5) * step;
+}
+
+/** وسم مناطق القيمة: فئة القرب من POC والبعد الخام — null عند غياب ATR أو الشموع */
+export function valueZoneTag(
+  candles: Candle[],
+  atrNow: number,
+  entry: number,
+  lookback = VZP_LOOKBACK
+): { bucket: VzpBucket; distAtr: number } | null {
+  if (!isFinite(atrNow) || atrNow <= 0 || candles.length === 0) return null;
+  const win = candles.length > lookback ? candles.slice(candles.length - lookback) : candles;
+  const poc = pocOf(win);
+  if (poc === null) return null;
+  const distAtr = Math.abs(entry - poc) / atrNow;
+  const bucket: VzpBucket = distAtr < VZP_NEAR_ATR ? 'NEAR' : distAtr < VZP_FAR_ATR ? 'MID' : 'FAR';
+  return { bucket, distAtr: r3(distAtr) };
+}
+
+/**
  * بوابة نظام 4 ساعات — افتراضياً معطلة (قياس فقط).
  * اختبار أ/ب على شموع حقيقية (scripts/eval-engine.ts) أظهر أن إشارات عكس
  * الاتجاه كانت رابحة في النافذة الأخيرة، فالقرار المنهجي: لا تُفعّل بوابة
@@ -282,6 +358,8 @@ const MODEL_META: MemoryModelMeta = {
     'طبقة الفهم (lib/insight.ts) — كل دورة جمع تُشتق من الذاكرة الخام استنتاجات مقيسة: فجوة الرسوم عن التعادل، صدق نطاقات الثقة، جدوى كل عملة صافياً، ثمن الإشارات المعاكسة للنظام، بنية الخسائر، وإهدار الأهداف (MFE/MAE) — تُخزن في memory.json وتُعرض في MEMORY.md وAPI الذاكرة. مع كل إشارة جديدة تُسجل الثقة المعايرة (confAdj): احتمال النجاح المقيس من السجل المحسوم قبله (انكماش empirical-Bayes كما في البوابة)',
   stopExperiment:
     'تجربة توسيع الوقف (قياس حي — شرائح متناوبة): كل إشارة جديدة تُوسم S0 أساس (وقف 1.5×ATR كما هو) أو S1 تجربة (وقف موسّع 1.75×ATR والهدف كما هو) بالتناوب الصارم عبر عدّاد stopExpSeq داخل memory.json — التوسيع في طبقة التسجيل فقط: محرك التوصيات وبواباته لم تُمَس، والحسم والتشريح يسيران على الوقف المسجل لكل إشارة، ونتائج المجموعتين في جدول «تجربة توسيع الوقف» في MEMORY.md',
+  valueZones:
+    'تجربة مناطق القيمة VZP (قياس شرائحي قرائي): كل إشارة تُوسم لحظة تسجيلها ببعد الدخول عن POC (أثقل شريحة سعرية بحجم التداول في آخر 200 شمعة مغلقة حتى شمعة الإشارة) بوحدات ATR — NEAR أقل من 0.5 · MID بينهما · FAR عند 1.5 وأبعد — الوسم قرائي خالص لا يلمس المحرك ولا الوقف، ونتائج الفئات في جدول «تجربة مناطق القيمة» في MEMORY.md',
   validatedModel: STRATEGY_VALIDATION.model,
   validationDoc: 'docs/validation-2026-12.md',
   dataSource:
@@ -342,7 +420,7 @@ function dropOkOf(sig: MemSignal, favorable: boolean): boolean | undefined {
  * (نفس مبدأ horizonComplete: الحسم يتطلب إغلاق آخر شمعة في النافذة فعلاً).
  * التصنيف بترتيب الأولوية:
  * - recover: السعر عاد إلى مستوى الدخول — «الفرصة كانت حقيقية» والوقف استبقها
- * - plunge: السعر استمر نصف مسافة الوقف أبعد — «هبوط حاد» والخروج أنقذنا من عمق أكبر
+ * - plunge: السعر استمر نصف مسافة الوقف أبعد — «هبوطاً حاداً» والخروج أنقذنا من عمق أكبر
  * - deteriorate: آخر شمعة في النافذة أخفض من الخروج (للشراء) — «تدهور» بطيء بلا انهيار
  * - chop: لا استمرار ولا استعادة — «تشوش» حول مستوى الوقف
  * الأرقام (reboundPct/furtherPct) تُحفظ دائماً مع الوسم لتوثيق القصة كاملة،
@@ -560,6 +638,42 @@ export function stopExpGroupStat(
   };
 }
 
+/** إحصاءات فئة واحدة من تجربة مناطق القيمة (دالة نقية قابلة للاختبار) */
+export interface VzpBucketStat {
+  bucket: VzpBucket;
+  recorded: number;
+  decided: number;
+  wins: number;
+  losses: number;
+  accuracy: number | null;
+  avgNetPct: number | null;
+  netSumPct: number;
+  pfNet: number | null;
+}
+
+export function vzpBucketStat(bucket: VzpBucket, signals: MemSignal[]): VzpBucketStat | null {
+  const arr = signals.filter((s) => s.vzpBucket === bucket);
+  if (arr.length === 0) return null;
+  const withPnl = arr.filter((s) => s.status !== 'open' && s.pnlPct !== undefined);
+  const wins = arr.filter((s) => s.status === 'win').length;
+  const losses = arr.filter((s) => s.status === 'loss').length;
+  const decided = wins + losses;
+  const nets = withPnl.map((s) => (s.pnlPct ?? 0) - FEE_PCT);
+  const gw = nets.filter((x) => x > 0).reduce((a, x) => a + x, 0);
+  const gl = nets.filter((x) => x < 0).reduce((a, x) => a - x, 0);
+  return {
+    bucket,
+    recorded: arr.length,
+    decided,
+    wins,
+    losses,
+    accuracy: decided > 0 ? wins / decided : null,
+    avgNetPct: nets.length > 0 ? r3(nets.reduce((a, x) => a + x, 0) / nets.length) : null,
+    netSumPct: r2(nets.reduce((a, x) => a + x, 0)),
+    pfNet: gl > 0 ? r2(gw / gl) : null,
+  };
+}
+
 /** كل إشارات السجل عبر العملات — لعينة تجربة توسيع الوقف */
 function allSignalsFlat(): MemSignal[] {
   const out: MemSignal[] = [];
@@ -761,6 +875,11 @@ export class MemoryStore {
         dec.levels &&
         candles[i].t - lastSigTime >= COOLDOWN_MS
       ) {
+        // وسم مناطق القيمة في إعادة البناء التاريخي: نافذة مقطوعة حتى شمعة الإشارة i فقط
+        // (لا تسريب مستقبلي) وATR عند نفس الشمعة — مطابق تماماً لما سيسجل حياً
+        const vzpBf = VZP_ENABLED
+          ? valueZoneTag(candles.slice(0, i + 1), ind.atr14[i], dec.levels.entry)
+          : null;
         const sig: MemSignal = {
           id: `${symbol}-${candles[i].t}`,
           symbol,
@@ -775,6 +894,7 @@ export class MemoryStore {
           factors: factorsSnap(dec),
           ctx: ctxSnap(dec),
           ...(regime4h ? { regime4h } : {}), // لقطة النظام تُسجل دائماً — القياس مستقل عن الحجب
+          ...(vzpBf ? { vzpBucket: vzpBf.bucket, vzpDistAtr: vzpBf.distAtr } : {}),
         };
         const resolved = evaluateSignalFromCandles(sig, candles);
         mem.signals.push(attachLossPostmortem(resolved, candles));
@@ -808,6 +928,23 @@ export class MemoryStore {
     };
     // 1) تقييم الإشارات المفتوحة بالسعر الحالي
     mem.signals = mem.signals.map((s) => attachLossPostmortem(evaluateSignalFromCandles(s, candles), candles));
+    // 1-ب) ترحيل وسم مناطق القيمة (VZP): أي إشارة مخزنة بلا وسم ما زال موقعها داخل نافذة
+    // الشموع الحالية يُوسم بنفس الحساب الذي كان سيُطبق لحظة تسجيلها — نافذة مقطوعة حتى
+    // شمعة الإشارة فقط (لا تسريب مستقبلي) وATR عند شمعة الإشارة نفسها. الترحيل لا يكرر
+    // نفسه (idempotent): الموسوم يُتخطى، والإشارات خارج النافذة تبقى بلا وسم بلا تدخل.
+    if (VZP_ENABLED) {
+      const tIdx = new Map<number, number>();
+      for (let ci = 0; ci < candles.length; ci++) tIdx.set(candles[ci].t, ci);
+      for (let si = 0; si < mem.signals.length; si++) {
+        const s = mem.signals[si];
+        if (s.vzpBucket) continue;
+        const ci = tIdx.get(s.time);
+        if (ci === undefined) continue;
+        const atrNow = ci < ind.atr14.length ? ind.atr14[ci] : NaN;
+        const tag = valueZoneTag(candles.slice(0, ci + 1), atrNow, s.entry);
+        if (tag) mem.signals[si] = { ...s, vzpBucket: tag.bucket, vzpDistAtr: tag.distAtr };
+      }
+    }
     // 2) تسجيل إشارة جديدة إذا تغيّرت حالة النموذج (مع فترة تهدئة)
     const lastSig = mem.signals[mem.signals.length - 1];
     const lastSigTime = lastSig ? lastSig.time : 0;
@@ -834,6 +971,9 @@ export class MemoryStore {
       const dupPrior = mem.signals.find((s) => s.id === dupId && s.stopExp);
       const stopExpSeq = dupPrior ? (data!.stopExpSeq ?? 0) : (data!.stopExpSeq ?? 0) + 1;
       const stopGroup: StopExpGroup = dupPrior?.stopExp ?? nextStopExpGroup(stopExpSeq);
+      // وسم مناطق القيمة لحظة التسجيل: POC من نافذة الشموع حتى آخر شمعة مغلقة (شمعة الإشارة)،
+      // وATR من مؤشرات نفس الشموع — قرائي خالص لا يلمس القرار ولا الهدف ولا الوقف
+      const vzpNew = VZP_ENABLED ? valueZoneTag(candles, lastFiniteOf(ind.atr14), dec.levels.entry) : null;
       const sig: MemSignal = {
         id: `${symbol}-${lastCandle.t}`,
         symbol,
@@ -858,6 +998,8 @@ export class MemoryStore {
         ...(confAdj !== null ? { confAdj } : {}),
         // وسم التجربة يُسجل دائماً مع الإشارة — نتائج المجموعتين تتراكم للقياس المضاد
         ...(STOP_EXPERIMENT ? { stopExp: stopGroup } : {}),
+        // وسم مناطق القيمة: فئة البعد عن POC — يتراكم لقياس هل القرب من القيمة يحسن الصافي
+        ...(vzpNew ? { vzpBucket: vzpNew.bucket, vzpDistAtr: vzpNew.distAtr } : {}),
       };
       data!.stopExpSeq = stopExpSeq;
       // إزالة إشارة قديمة بنفس الطابع الزمني (تفادي التكرار)
@@ -1012,6 +1154,13 @@ export class MemoryStore {
       S1: stopExpGroupStat('S1', flatSignals),
       untagged: flatSignals.filter((s) => s.stopExp !== 'S0' && s.stopExp !== 'S1').length,
     };
+    // تجربة مناطق القيمة: إحصاءات الفئات الثلاث من إشارات السجل كلها — تُعرض في MEMORY.md
+    const vzp = {
+      NEAR: vzpBucketStat('NEAR', flatSignals),
+      MID: vzpBucketStat('MID', flatSignals),
+      FAR: vzpBucketStat('FAR', flatSignals),
+      untagged: flatSignals.filter((s) => !s.vzpBucket).length,
+    };
     return {
       wins,
       losses,
@@ -1031,6 +1180,7 @@ export class MemoryStore {
       calibAdj,
       regime: regimeAgg,
       stopExp,
+      vzp,
       perCoin,
       updatedAt: data!.updatedAt,
     };
@@ -1120,6 +1270,7 @@ export class MemoryStore {
     L.push(`| بوابة التوقع الصافي | ${M.evGate ?? '—'} |`);
     L.push(`| طبقة الفهم | ${M.insights ?? '—'} |`);
     L.push(`| تجربة توسيع الوقف | ${M.stopExperiment ?? '—'} |`);
+    L.push(`| تجربة مناطق القيمة | ${M.valueZones ?? '—'} |`);
     L.push(`| النموذج المدقق المرتبط | ${M.validatedModel} — ${M.validationDoc} |`);
     L.push(`| مصدر البيانات | ${M.dataSource} |`);
     L.push('');
@@ -1319,6 +1470,35 @@ export class MemoryStore {
     stopExpRow(g.stopExp.S0, 'S0 أساس');
     stopExpRow(g.stopExp.S1, 'S1 تجربة');
     L.push(`| بلا وسم (ما قبل التجربة) | ×1.5 | ${g.stopExp.untagged} | — | — | — | — | — | — |`);
+    L.push('');
+    L.push('## تجربة مناطق القيمة (قياس شرائحي — بعد الدخول عن POC)');
+    L.push('');
+    L.push(
+      '> الدافع: أدوات مناطق القيمة (Volume Profile / AVWAP) تحتل قمة الترتيبات الشائعة بزعم أن القرب',
+      '> من نقطة التحكم POC يحسّن الدخول — والفصل بين الرأي والدليل يمر بالقياس لا بالتبني.'
+    );
+    L.push(
+      '> التصميم (قرائي خالص في طبقة التسجيل — المحرك وبواباته لم تُمَس): كل إشارة تُوسم لحظة تسجيلها',
+      '> ببعد |الدخول − POC| بوحدات ATR، حيث POC أثقل شريحة سعرية بحجم التداول في آخر 200 شمعة مغلقة',
+      '> حتى شمعة الإشارة (لا تسريب مستقبلي): NEAR أقل من 0.5×ATR · MID بينهما · FAR عند 1.5×ATR وأبعد.',
+      '> لا تغيير في القرار ولا الهدف ولا الوقف — نتائج الفئات تتراكم من المحسوم فعلاً حتى يكفي الدليل.'
+    );
+    L.push('');
+    L.push('| الفئة | البعد عن POC | مسجلة | محسومة | الدقة | متوسط صافي % | PF صافي |');
+    L.push('| --- | --- | --- | --- | --- | --- | --- |');
+    const vzpRow = (st: VzpBucketStat | null, name: string, range: string) => {
+      if (!st) {
+        L.push(`| ${name} | ${range} | 0 | — | — | — | — |`);
+        return;
+      }
+      L.push(
+        `| ${name} | ${range} | ${st.recorded} | ${st.decided} | ${pct(st.accuracy)} | ${n2(st.avgNetPct, 3)} | ${n2(st.pfNet)} |`
+      );
+    };
+    vzpRow(g.vzp.NEAR, 'NEAR قرب القيمة', '< 0.5×ATR');
+    vzpRow(g.vzp.MID, 'MID وسط', '0.5–1.5×ATR');
+    vzpRow(g.vzp.FAR, 'FAR بعيد عن القيمة', '≥ 1.5×ATR');
+    L.push(`| بلا وسم (خارج نافذة الملف أو ما قبل التجربة) | — | ${g.vzp.untagged} | — | — | — | — |`);
     L.push('');
     L.push('## أحدث الإشارات المسجلة (آخر 15)');
     L.push('');
