@@ -16,6 +16,9 @@
  *     للاتجاه الصحيح ضد الخاطئة (|score|>=0.15) ونسبة الموثوقية rel.
  *  4) اختبار «اجتماع الطبقات»: الدقة والصافي حسب عدد الطبقات الموافقة لاتجاه
  *     الإشارة (0..6) + الإجماع الكامل — هل اجتماع الطبقات يرفع الجودة فعلًا؟
+ *  5) كتب الطبقات: الكتب التي لم تكن لتولد إلا لأن الطبقة دفعت الدرجة فوق العتبة.
+ *  6) ظل نزع MACD: من يهيمن على الكتاب الباقي بعد تصفير وزن MACD؟
+ *  7) اتفاق الإشارات بين الأزواج: هل الطبقات أصوات مستقلة أم صوت واحد؟
  *
  * قراءة خالصة على الذاكرة المخزنة — لا يعدل شيئًا.
  * تشغيل: npx tsx scripts/layer-audit.ts
@@ -106,6 +109,7 @@ for (const s of settled) {
 const { rel, aligned, against } = attribute(settled);
 
 // 3) نزع مضاد لكل طبقة من الطبقات الست + الحكم الآلي
+const keepSigs = new Map<WeightKey, MemSignal[]>();
 function ablateLayer(k: WeightKey) {
   const keep: MemSignal[] = [];
   const drop: MemSignal[] = [];
@@ -124,6 +128,7 @@ function ablateLayer(k: WeightKey) {
   const keepRow = summarize('keep', keep);
   const dropRow = summarize('drop', drop);
   const silent = keep.length === settled.length && flips === 0;
+  keepSigs.set(k, keep);
   const accUp = keepRow.acc !== null && full.acc !== null && keepRow.acc >= full.acc;
   const netUp = keepRow.avgNet !== null && full.avgNet !== null && keepRow.avgNet >= full.avgNet;
   const verdict = silent
@@ -169,6 +174,61 @@ const consensus = settled.filter((s) => {
 });
 const consensusRow = summarize('إجماع كامل', consensus);
 
+// 5) كتب الطبقات: الكتب التي لم تكن لتولد إلا لأن الطبقة دفعت الدرجة فوق العتبة —
+//    جودتها هي القيمة المضافة الحقيقية للطبقة (مقسومة على أثر الوسم الأصلي)
+const layerBooks: Record<string, unknown> = {};
+for (const ab of ablations) {
+  layerBooks[ab.layer] = { n: ab.drop.n, acc: ab.drop.acc, avgNet: ab.drop.avgNet };
+}
+layerBooks.note =
+  'كتب الطبقة = الكتب التي وليت فقط لأن الطبقة دفعت الدرجة فوق العتبة — جودتها هي القيمة المضافة الحقيقية للطبقة';
+
+// 6) ظل نزع MACD: الكتاب الباقي بعد تصفير وزن MACD — من يهيمن على الناجين حينها؟
+{
+  const survivors = keepSigs.get('macd') ?? [];
+  const shadowDom: Partial<Record<WeightKey, number>> = {};
+  for (const s of survivors) {
+    const w = weightsByCoin.get(s.symbol)!;
+    let best: WeightKey = KEYS[0];
+    let bestV = -1;
+    for (const k of KEYS) {
+      const wk = k === 'macd' ? 0 : w[k];
+      const v = Math.abs(wk * (s.factors![k] ?? 0));
+      if (v > bestV) { bestV = v; best = k; }
+    }
+    shadowDom[best] = (shadowDom[best] ?? 0) + 1;
+  }
+  const shadowRow = summarize('ظل نزع MACD', survivors);
+  var shadowBookNoMacd = {
+    survivors: shadowRow.n,
+    acc: shadowRow.acc,
+    dominatedBy: shadowDom,
+    note: 'الكتاب الباقي بعد نزع MACD — الهيمنة تنتقل إلى الطبقات المتبقية',
+  };
+}
+
+// 7) اتفاق الإشارات بين الطبقات: لأي زوج — ضمن الكتب النشطة في الطبقتين معًا
+//    (|score|>=0.15) — ما نسبة تطابق اتجاههما؟ قرب 1 = صوت واحد لا طبقتان
+const active15 = (v: number | undefined) =>
+  v !== undefined && isFinite(v) && Math.abs(v) >= 0.15;
+const signAgreement: Record<string, number> = {};
+for (let i = 0; i < KEYS.length; i++) {
+  for (let j = i + 1; j < KEYS.length; j++) {
+    const a = KEYS[i];
+    const b = KEYS[j];
+    let agree = 0;
+    let tot = 0;
+    for (const s of settled) {
+      const va = s.factors![a] ?? 0;
+      const vb = s.factors![b] ?? 0;
+      if (!active15(va) || !active15(vb)) continue;
+      tot++;
+      if (Math.sign(va) === Math.sign(vb)) agree++;
+    }
+    signAgreement[`${a}~${b}`] = tot ? Number((agree / tot).toFixed(3)) : 1;
+  }
+}
+
 // تجميع النتيجة
 const layers = KEYS.map((k) => {
   const ab = ablations.find((a) => a.layer === k)!;
@@ -185,9 +245,13 @@ const layers = KEYS.map((k) => {
 
 console.log(JSON.stringify({
   generatedAt: new Date().toISOString(),
+  note: 'لقطات فحص الجدوى لكل طبقة — قراءة خالصة على ' + settled.length + ' كتاباً محسوماً (scripts/layer-audit.ts)',
   universe: { signals: all.length, settled: settled.length, coins: Object.keys(data.coins).length },
   baseWeights: BASE_WEIGHTS,
   full,
   layers,
   agreement: { buckets, consensus: { n: consensusRow.n, acc: consensusRow.acc, avgNet: consensusRow.avgNet, pf: consensusRow.pf } },
+  shadowBookNoMacd,
+  layerBooks,
+  signAgreement,
 }, null, 1));

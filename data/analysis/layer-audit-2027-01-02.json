@@ -1,1 +1,447 @@
-{"generatedAt": "2027-01-02T10:48:24.261Z", "note": "لقطات فحص الجدوى لكل طبقة — قراءة خالصة على 1177 كتاباً محسوماً (scripts/layer-audit.ts)", "universe": {"signals": 1181, "settled": 1177, "coins": 8}, "baseWeights": {"rsi": 0.9, "macd": 1.2, "ema": 1.1, "trend": 0.8, "bb": 0.7, "roc": 0.6}, "full": {"key": "الكتاب الكامل", "n": 1177, "wins": 441, "losses": 452, "acc": 0.494, "avgNet": -0.197, "pf": 0.44, "sumNet": -231.6}, "layers": [{"key": "macd", "label": "MACD", "baseWeight": 1.2, "dominance": {"key": "macd", "n": 1019, "wins": 388, "losses": 398, "acc": 0.494, "avgNet": -0.198, "pf": 0.43, "sumNet": -201.5}, "removal": {"keep": {"key": "keep", "n": 507, "wins": 193, "losses": 188, "acc": 0.507, "avgNet": -0.191, "pf": 0.48, "sumNet": -96.8}, "drop": {"key": "drop", "n": 670, "wins": 248, "losses": 264, "acc": 0.484, "avgNet": -0.201, "pf": 0.41, "sumNet": -134.8}, "flips": 0, "verdict": "نزعها لا يضر: دقة الباقي وصافيه ≥ الكتاب الكامل — تحت الفحص"}, "attribution": {"aligned": 517, "against": 561, "rel": -0.041}}, {"key": "ema", "label": "تقاطع EMA9/21", "baseWeight": 1.1, "dominance": {"key": "ema", "n": 157, "wins": 52, "losses": 54, "acc": 0.491, "avgNet": -0.194, "pf": 0.48, "sumNet": -30.5}, "removal": {"keep": {"key": "keep", "n": 1031, "wins": 393, "losses": 404, "acc": 0.493, "avgNet": -0.199, "pf": 0.44, "sumNet": -205}, "drop": {"key": "drop", "n": 146, "wins": 48, "losses": 48, "acc": 0.5, "avgNet": -0.182, "pf": 0.48, "sumNet": -26.6}, "flips": 0, "verdict": "نزعها يضر: الدقة والصافي يتراجعان معًا — تبقى في القرار"}, "attribution": {"aligned": 458, "against": 503, "rel": -0.047}}, {"key": "trend", "label": "متوسط 50 (الاتجاه)", "baseWeight": 0.8, "dominance": {"key": "trend", "n": 1, "wins": 1, "losses": 0, "acc": 1, "avgNet": 0.392, "pf": null, "sumNet": 0.4}, "removal": {"keep": {"key": "keep", "n": 969, "wins": 369, "losses": 386, "acc": 0.489, "avgNet": -0.206, "pf": 0.43, "sumNet": -199.7}, "drop": {"key": "drop", "n": 208, "wins": 72, "losses": 66, "acc": 0.522, "avgNet": -0.153, "pf": 0.49, "sumNet": -31.9}, "flips": 0, "verdict": "نزعها يضر: الدقة والصافي يتراجعان معًا — تبقى في القرار"}, "attribution": {"aligned": 514, "against": 546, "rel": -0.03}}, {"key": "rsi", "label": "القوة النسبية RSI", "baseWeight": 0.9, "dominance": {"key": "rsi", "n": 0, "wins": 0, "losses": 0, "acc": null, "avgNet": null, "pf": null, "sumNet": 0}, "removal": {"keep": {"key": "keep", "n": 1177, "wins": 441, "losses": 452, "acc": 0.494, "avgNet": -0.197, "pf": 0.44, "sumNet": -231.6}, "drop": {"key": "drop", "n": 0, "wins": 0, "losses": 0, "acc": null, "avgNet": null, "pf": null, "sumNet": 0}, "flips": 0, "verdict": "صامتة: حذفها لا يغيّر أي كتاب — مرشّحة للسحب من إصدار القرار"}, "attribution": {"aligned": 0, "against": 0, "rel": 0}}, {"key": "bb", "label": "بولينجر", "baseWeight": 0.7, "dominance": {"key": "bb", "n": 0, "wins": 0, "losses": 0, "acc": null, "avgNet": null, "pf": null, "sumNet": 0}, "removal": {"keep": {"key": "keep", "n": 1177, "wins": 441, "losses": 452, "acc": 0.494, "avgNet": -0.197, "pf": 0.44, "sumNet": -231.6}, "drop": {"key": "drop", "n": 0, "wins": 0, "losses": 0, "acc": null, "avgNet": null, "pf": null, "sumNet": 0}, "flips": 0, "verdict": "صامتة: حذفها لا يغيّر أي كتاب — مرشّحة للسحب من إصدار القرار"}, "attribution": {"aligned": 0, "against": 1, "rel": 0}}, {"key": "roc", "label": "الزخم (10 شموع)", "baseWeight": 0.6, "dominance": {"key": "roc", "n": 0, "wins": 0, "losses": 0, "acc": null, "avgNet": null, "pf": null, "sumNet": 0}, "removal": {"keep": {"key": "keep", "n": 1116, "wins": 414, "losses": 433, "acc": 0.489, "avgNet": -0.203, "pf": 0.43, "sumNet": -226.9}, "drop": {"key": "drop", "n": 61, "wins": 27, "losses": 19, "acc": 0.587, "avgNet": -0.077, "pf": 0.76, "sumNet": -4.7}, "flips": 0, "verdict": "نزعها يضر: الدقة والصافي يتراجعان معًا — تبقى في القرار"}, "attribution": {"aligned": 395, "against": 386, "rel": 0.012}}], "agreement": {"buckets": [{"agree": 2, "n": 46, "acc": 0.545, "avgNet": -0.193, "pf": 0.34, "sumNet": -8.9}, {"agree": 3, "n": 475, "acc": 0.471, "avgNet": -0.21, "pf": 0.37, "sumNet": -99.6}, {"agree": 4, "n": 656, "acc": 0.506, "avgNet": -0.188, "pf": 0.5, "sumNet": -123.1}], "consensus": {"n": 1093, "acc": 0.493, "avgNet": -0.197, "pf": 0.44}}, "shadowBookNoMacd": {"survivors": 507, "acc": 0.507, "dominatedBy": {"ema": 276, "trend": 225, "roc": 6}, "note": "الكتاب الباقي بعد نزع MACD — الهيمنة تنتقل إلى EMA/متوسط50 بدقة 50.7%"}, "layerBooks": {"macd": {"n": 670, "acc": 0.484, "avgNet": -0.201}, "ema": {"n": 146, "acc": 0.5, "avgNet": -0.182}, "trend": {"n": 208, "acc": 0.522, "avgNet": -0.153}, "roc": {"n": 61, "acc": 0.587, "avgNet": -0.077}, "rsi": {"n": 0}, "bb": {"n": 0}, "note": "كتب الطبقة = الكتب التي وليت فقط لأن الطبقة دفعت الدرجة فوق العتبة — جودتها هي القيمة المضافة الحقيقية للطبقة"}, "signAgreement": {"macd~ema": 0.924, "macd~trend": 0.931, "macd~roc": 0.911, "ema~trend": 1.0, "ema~roc": 0.995, "trend~roc": 0.995}}
+{
+ "generatedAt": "2027-01-02T14:08:28.000Z",
+ "note": "لقطات فحص الجدوى لكل طبقة — قراءة خالصة على 1184 كتاباً محسوماً (scripts/layer-audit.ts)",
+ "universe": {
+  "signals": 1189,
+  "settled": 1184,
+  "coins": 8
+ },
+ "baseWeights": {
+  "rsi": 0.9,
+  "macd": 1.2,
+  "ema": 1.1,
+  "trend": 0.8,
+  "bb": 0.7,
+  "roc": 0.6
+ },
+ "full": {
+  "key": "الكتاب الكامل",
+  "n": 1184,
+  "wins": 441,
+  "losses": 455,
+  "acc": 0.492,
+  "avgNet": -0.199,
+  "pf": 0.44,
+  "sumNet": -235.8
+ },
+ "layers": [
+  {
+   "key": "macd",
+   "label": "MACD",
+   "baseWeight": 1.2,
+   "dominance": {
+    "key": "macd",
+    "n": 1025,
+    "wins": 388,
+    "losses": 400,
+    "acc": 0.492,
+    "avgNet": -0.2,
+    "pf": 0.43,
+    "sumNet": -205.1
+   },
+   "nonDominant": {
+    "key": "macd (غير مهيمنة)",
+    "n": 159,
+    "wins": 53,
+    "losses": 55,
+    "acc": 0.491,
+    "avgNet": -0.193,
+    "pf": 0.49,
+    "sumNet": -30.7
+   },
+   "removal": {
+    "keep": {
+     "key": "keep",
+     "n": 508,
+     "wins": 193,
+     "losses": 189,
+     "acc": 0.505,
+     "avgNet": -0.192,
+     "pf": 0.48,
+     "sumNet": -97.5
+    },
+    "drop": {
+     "key": "drop",
+     "n": 676,
+     "wins": 248,
+     "losses": 266,
+     "acc": 0.482,
+     "avgNet": -0.205,
+     "pf": 0.41,
+     "sumNet": -138.3
+    },
+    "flips": 0,
+    "verdict": "نزعها لا يضر: دقة الباقي وصافيه ≥ الكتاب الكامل — تحت الفحص"
+   },
+   "attribution": {
+    "aligned": 518,
+    "against": 567,
+    "rel": -0.04516129032258064
+   }
+  },
+  {
+   "key": "ema",
+   "label": "تقاطع EMA9/21",
+   "baseWeight": 1.1,
+   "dominance": {
+    "key": "ema",
+    "n": 158,
+    "wins": 52,
+    "losses": 55,
+    "acc": 0.486,
+    "avgNet": -0.197,
+    "pf": 0.48,
+    "sumNet": -31.1
+   },
+   "nonDominant": {
+    "key": "ema (غير مهيمنة)",
+    "n": 1026,
+    "wins": 389,
+    "losses": 400,
+    "acc": 0.493,
+    "avgNet": -0.199,
+    "pf": 0.43,
+    "sumNet": -204.7
+   },
+   "removal": {
+    "keep": {
+     "key": "keep",
+     "n": 1037,
+     "wins": 393,
+     "losses": 406,
+     "acc": 0.492,
+     "avgNet": -0.201,
+     "pf": 0.43,
+     "sumNet": -208.5
+    },
+    "drop": {
+     "key": "drop",
+     "n": 147,
+     "wins": 48,
+     "losses": 49,
+     "acc": 0.495,
+     "avgNet": -0.185,
+     "pf": 0.47,
+     "sumNet": -27.3
+    },
+    "flips": 0,
+    "verdict": "نزعها مختلط: تحسّن أحدهما دون الآخر — تحت الفحص"
+   },
+   "attribution": {
+    "aligned": 458,
+    "against": 508,
+    "rel": -0.051759834368530024
+   }
+  },
+  {
+   "key": "trend",
+   "label": "متوسط 50 (الاتجاه)",
+   "baseWeight": 0.8,
+   "dominance": {
+    "key": "trend",
+    "n": 1,
+    "wins": 1,
+    "losses": 0,
+    "acc": 1,
+    "avgNet": 0.392,
+    "pf": null,
+    "sumNet": 0.4
+   },
+   "nonDominant": {
+    "key": "trend (غير مهيمنة)",
+    "n": 1183,
+    "wins": 440,
+    "losses": 455,
+    "acc": 0.492,
+    "avgNet": -0.2,
+    "pf": 0.44,
+    "sumNet": -236.2
+   },
+   "removal": {
+    "keep": {
+     "key": "keep",
+     "n": 973,
+     "wins": 369,
+     "losses": 387,
+     "acc": 0.488,
+     "avgNet": -0.208,
+     "pf": 0.43,
+     "sumNet": -201.9
+    },
+    "drop": {
+     "key": "drop",
+     "n": 211,
+     "wins": 72,
+     "losses": 68,
+     "acc": 0.514,
+     "avgNet": -0.161,
+     "pf": 0.48,
+     "sumNet": -33.9
+    },
+    "flips": 0,
+    "verdict": "نزعها يضر: الدقة والصافي يتراجعان معًا — تبقى في القرار"
+   },
+   "attribution": {
+    "aligned": 514,
+    "against": 553,
+    "rel": -0.03655107778819119
+   }
+  },
+  {
+   "key": "rsi",
+   "label": "القوة النسبية RSI",
+   "baseWeight": 0.9,
+   "dominance": {
+    "key": "rsi",
+    "n": 0,
+    "wins": 0,
+    "losses": 0,
+    "acc": null,
+    "avgNet": null,
+    "pf": null,
+    "sumNet": 0
+   },
+   "nonDominant": {
+    "key": "rsi (غير مهيمنة)",
+    "n": 1184,
+    "wins": 441,
+    "losses": 455,
+    "acc": 0.492,
+    "avgNet": -0.199,
+    "pf": 0.44,
+    "sumNet": -235.8
+   },
+   "removal": {
+    "keep": {
+     "key": "keep",
+     "n": 1184,
+     "wins": 441,
+     "losses": 455,
+     "acc": 0.492,
+     "avgNet": -0.199,
+     "pf": 0.44,
+     "sumNet": -235.8
+    },
+    "drop": {
+     "key": "drop",
+     "n": 0,
+     "wins": 0,
+     "losses": 0,
+     "acc": null,
+     "avgNet": null,
+     "pf": null,
+     "sumNet": 0
+    },
+    "flips": 0,
+    "verdict": "صامتة: حذفها لا يغيّر أي كتاب — مرشّحة للسحب من إصدار القرار"
+   },
+   "attribution": {
+    "aligned": 0,
+    "against": 0,
+    "rel": 0
+   }
+  },
+  {
+   "key": "bb",
+   "label": "بولينجر",
+   "baseWeight": 0.7,
+   "dominance": {
+    "key": "bb",
+    "n": 0,
+    "wins": 0,
+    "losses": 0,
+    "acc": null,
+    "avgNet": null,
+    "pf": null,
+    "sumNet": 0
+   },
+   "nonDominant": {
+    "key": "bb (غير مهيمنة)",
+    "n": 1184,
+    "wins": 441,
+    "losses": 455,
+    "acc": 0.492,
+    "avgNet": -0.199,
+    "pf": 0.44,
+    "sumNet": -235.8
+   },
+   "removal": {
+    "keep": {
+     "key": "keep",
+     "n": 1184,
+     "wins": 441,
+     "losses": 455,
+     "acc": 0.492,
+     "avgNet": -0.199,
+     "pf": 0.44,
+     "sumNet": -235.8
+    },
+    "drop": {
+     "key": "drop",
+     "n": 0,
+     "wins": 0,
+     "losses": 0,
+     "acc": null,
+     "avgNet": null,
+     "pf": null,
+     "sumNet": 0
+    },
+    "flips": 0,
+    "verdict": "صامتة: حذفها لا يغيّر أي كتاب — مرشّحة للسحب من إصدار القرار"
+   },
+   "attribution": {
+    "aligned": 0,
+    "against": 1,
+    "rel": 0
+   }
+  },
+  {
+   "key": "roc",
+   "label": "الزخم (10 شموع)",
+   "baseWeight": 0.6,
+   "dominance": {
+    "key": "roc",
+    "n": 0,
+    "wins": 0,
+    "losses": 0,
+    "acc": null,
+    "avgNet": null,
+    "pf": null,
+    "sumNet": 0
+   },
+   "nonDominant": {
+    "key": "roc (غير مهيمنة)",
+    "n": 1184,
+    "wins": 441,
+    "losses": 455,
+    "acc": 0.492,
+    "avgNet": -0.199,
+    "pf": 0.44,
+    "sumNet": -235.8
+   },
+   "removal": {
+    "keep": {
+     "key": "keep",
+     "n": 1122,
+     "wins": 414,
+     "losses": 436,
+     "acc": 0.487,
+     "avgNet": -0.205,
+     "pf": 0.42,
+     "sumNet": -230.5
+    },
+    "drop": {
+     "key": "drop",
+     "n": 62,
+     "wins": 27,
+     "losses": 19,
+     "acc": 0.587,
+     "avgNet": -0.085,
+     "pf": 0.74,
+     "sumNet": -5.3
+    },
+    "flips": 0,
+    "verdict": "نزعها يضر: الدقة والصافي يتراجعان معًا — تبقى في القرار"
+   },
+   "attribution": {
+    "aligned": 395,
+    "against": 392,
+    "rel": 0.0038119440914866584
+   }
+  }
+ ],
+ "agreement": {
+  "buckets": [
+   {
+    "agree": 2,
+    "n": 46,
+    "acc": 0.545,
+    "avgNet": -0.193,
+    "pf": 0.34,
+    "sumNet": -8.9
+   },
+   {
+    "agree": 3,
+    "n": 479,
+    "acc": 0.469,
+    "avgNet": -0.213,
+    "pf": 0.36,
+    "sumNet": -102.1
+   },
+   {
+    "agree": 4,
+    "n": 659,
+    "acc": 0.505,
+    "avgNet": -0.189,
+    "pf": 0.49,
+    "sumNet": -124.8
+   }
+  ],
+  "consensus": {
+   "n": 1099,
+   "acc": 0.492,
+   "avgNet": -0.199,
+   "pf": 0.44
+  }
+ },
+ "shadowBookNoMacd": {
+  "survivors": 508,
+  "acc": 0.505,
+  "dominatedBy": {
+   "trend": 225,
+   "ema": 277,
+   "roc": 6
+  },
+  "note": "الكتاب الباقي بعد نزع MACD — الهيمنة تنتقل إلى الطبقات المتبقية"
+ },
+ "layerBooks": {
+  "rsi": {
+   "n": 0,
+   "acc": null,
+   "avgNet": null
+  },
+  "macd": {
+   "n": 676,
+   "acc": 0.482,
+   "avgNet": -0.205
+  },
+  "ema": {
+   "n": 147,
+   "acc": 0.495,
+   "avgNet": -0.185
+  },
+  "trend": {
+   "n": 211,
+   "acc": 0.514,
+   "avgNet": -0.161
+  },
+  "bb": {
+   "n": 0,
+   "acc": null,
+   "avgNet": null
+  },
+  "roc": {
+   "n": 62,
+   "acc": 0.587,
+   "avgNet": -0.085
+  },
+  "note": "كتب الطبقة = الكتب التي وليت فقط لأن الطبقة دفعت الدرجة فوق العتبة — جودتها هي القيمة المضافة الحقيقية للطبقة"
+ },
+ "signAgreement": {
+  "rsi~macd": 1,
+  "rsi~ema": 1,
+  "rsi~trend": 1,
+  "rsi~bb": 1,
+  "rsi~roc": 1,
+  "macd~ema": 0.923,
+  "macd~trend": 0.93,
+  "macd~bb": 0,
+  "macd~roc": 0.91,
+  "ema~trend": 1,
+  "ema~bb": 1,
+  "ema~roc": 0.995,
+  "trend~bb": 1,
+  "trend~roc": 0.995,
+  "bb~roc": 1
+ }
+}
